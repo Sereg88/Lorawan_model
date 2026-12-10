@@ -4,16 +4,12 @@
 анализ чувствительности (торнадо) и результаты ПФЭ 2^3.
 """
 
+from __future__ import annotations
+
 from pathlib import Path
 from html import escape
 from textwrap import fill
-import matplotlib.pyplot as plt
-from matplotlib.colors import to_hex, to_rgba
-from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
-from matplotlib.text import Text
 import numpy as np
-import pandas as pd
 import streamlit as st
 
 from src.states import (
@@ -24,19 +20,11 @@ from src.states import (
     resolve_band_plan,
 )
 from src.phy import generate_table_2_4
-from src.bench_drf1278f import build_bench_model_tables, build_g6_comparison
 from src.channel_adr import resolve_adr
 from src.channel_adr import calc_noise_floor_dbm
 from src.node import calc_sleep_breakeven_time_s, evaluate_node_energy_budget
 from src.radio import get_radio_compatibility_note
 from src.p2p import ENVELOPE_BYTES, encode_p2p_message, evaluate_p2p_bridge
-from src.experiments import (
-    compute_p2p_analysis, compute_sensitivity_ranking, p2p_result_tables, run_pfe_2_3_experiment,
-)
-from src.report_export import (
-    MODEL_SHUNT_OHM, csv_bundle_bytes, csv_table_bytes, export_p2p_report_bundle,
-    make_analysis_figure, model_scope_frame,
-)
 
 # Настройка страницы
 st.set_page_config(
@@ -341,6 +329,14 @@ if radio_module == "EBYTE" and "EBYTE" in active_cfg.get("p2p_links", {}):
         f"{radio_cfg['supply_voltage_v']:g} В. МК моста — {bridge_mcu}, класс {bridge_class}. "
         "Один опрос BME280 на пакет у сенсора. Энергия LoRaWAN-шлюза и сервера не включена."
     )
+    with st.spinner("Загружаю таблицы и графики…"):
+        from src.analysis_ui import (
+            plt, to_hex, to_rgba, Line2D, Patch,
+            Text, pd, build_bench_model_tables, build_g6_comparison, compute_p2p_analysis,
+            compute_sensitivity_ranking, p2p_result_tables, run_pfe_2_3_experiment, MODEL_SHUNT_OHM, csv_bundle_bytes,
+            csv_table_bytes, export_p2p_report_bundle, make_analysis_figure, model_scope_frame,
+        )
+
     p2p_tables = p2p_result_tables(p2p_result)
     phase_df = p2p_tables["sensor_phases"].rename(columns={
         "state": "Состояние", "duration_ms": "Время, мс", "radio_mj": "Радио, мДж",
@@ -680,6 +676,14 @@ with st.container(key="terminal_metrics"):
     c4.metric("Суточный бюджет E_сут", f"{res.e_day_total_j:.2f} Дж/сут", f"Сон: {res.share_sleep_pct:.1f}%", delta_color="off", delta_arrow="off")
     c5.metric("Ток сна (суммарный)", f"{res.i_sleep_total_ua:.1f} мкА", f"Ожидание RX: {res.share_wait_windows_pct:.1f}%", delta_color="off", delta_arrow="off")
 
+with st.spinner("Загружаю таблицы и графики…"):
+    from src.analysis_ui import (
+        plt, to_hex, to_rgba, Line2D, Patch,
+        Text, pd, build_bench_model_tables, build_g6_comparison, compute_p2p_analysis,
+        compute_sensitivity_ranking, p2p_result_tables, run_pfe_2_3_experiment, MODEL_SHUNT_OHM, csv_bundle_bytes,
+        csv_table_bytes, export_p2p_report_bundle, make_analysis_figure, model_scope_frame,
+    )
+
 download_csv("Скачать текущий расчёт CSV", pd.DataFrame([{
     "model": model_choice,
     **node_parameters,
@@ -706,381 +710,390 @@ tabs = st.tabs([
     "[03] RX и класс B / Г3, Г5",
     "[04] Дальность / Г4",
     "[05] Чувствительность / ПФЭ",
-])
+], key="lorawan_analysis_tab", on_change="rerun")
+
+# Удерживаем выбранный период, когда вкладка Г6 закрыта.
+if "g6_bench_period" in st.session_state and not tabs[1].open:
+    st.session_state.g6_bench_period = st.session_state.g6_bench_period
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 1: ПРОФИЛЬ ЦИКЛА И ГИПОТЕЗА Г1
 # ---------------------------------------------------------------------
-with tabs[0]:
-    col_left, col_right = st.columns([1.1, 1.0])
+if tabs[0].open:
+    with tabs[0]:
+        col_left, col_right = st.columns([1.1, 1.0])
 
-    with col_left:
-        st.subheader("Пофазовый профиль транзакции (Цепь 1 vs Цепь 2)")
-        state_rows = []
-        for st_enum in CLASS_A_ACTIVE_SEQUENCE:
-            m_rad = res.profile.states[st_enum][PowerCircuit.RADIO]
-            m_mcu = res.profile.states[st_enum][PowerCircuit.MCU_BOARD]
-            state_rows.append({
-                "Состояние": st_enum.value,
-                "Длительность, мс": m_rad.duration_ms,
-                "I радио, мА": m_rad.current_ma,
-                "I платы МК, мА": m_mcu.current_ma,
-                "E радио, мДж": m_rad.energy_mj,
-                "E платы МК, мДж": m_mcu.energy_mj,
-                "E сумм, мДж": m_rad.energy_mj + m_mcu.energy_mj,
-            })
-        df_states = pd.DataFrame(state_rows)
-        st.dataframe(df_states.round(3), width="stretch", hide_index=True)
-        download_csv("Скачать профиль CSV", df_states, "lorawan_phases.csv")
-        current_ma = df_states["I платы МК, мА"] + df_states["I радио, мА"] * res.radio_charge_scale
-        download_model_scope(df_states["Длительность, мс"], current_ma,
-                             res.profile.voltage_v, "lorawan_model_scope.csv")
+        with col_left:
+            st.subheader("Пофазовый профиль транзакции (Цепь 1 vs Цепь 2)")
+            state_rows = []
+            for st_enum in CLASS_A_ACTIVE_SEQUENCE:
+                m_rad = res.profile.states[st_enum][PowerCircuit.RADIO]
+                m_mcu = res.profile.states[st_enum][PowerCircuit.MCU_BOARD]
+                state_rows.append({
+                    "Состояние": st_enum.value,
+                    "Длительность, мс": m_rad.duration_ms,
+                    "I радио, мА": m_rad.current_ma,
+                    "I платы МК, мА": m_mcu.current_ma,
+                    "E радио, мДж": m_rad.energy_mj,
+                    "E платы МК, мДж": m_mcu.energy_mj,
+                    "E сумм, мДж": m_rad.energy_mj + m_mcu.energy_mj,
+                })
+            df_states = pd.DataFrame(state_rows)
+            st.dataframe(df_states.round(3), width="stretch", hide_index=True)
+            download_csv("Скачать профиль CSV", df_states, "lorawan_phases.csv")
+            current_ma = df_states["I платы МК, мА"] + df_states["I радио, мА"] * res.radio_charge_scale
+            download_model_scope(df_states["Длительность, мс"], current_ma,
+                                 res.profile.voltage_v, "lorawan_model_scope.csv")
 
-        fig1, ax1 = plt.subplots(figsize=(6.5, 3.8))
-        x_idx = np.arange(len(df_states))
-        ax1.bar(x_idx, df_states["E радио, мДж"], label="Цепь 1: Радиомодуль", color="#1f77b4")
-        ax1.bar(
-            x_idx,
-            df_states["E платы МК, мДж"],
-            bottom=df_states["E радио, мДж"],
-            label="Цепь 2: Плата МК + датчик",
-            color="#ff7f0e",
-        )
-        ax1.set_xticks(x_idx)
-        ax1.set_xticklabels(df_states["Состояние"])
-        ax1.set_ylabel("Энергия состояния, мДж")
-        ax1.set_title(f"Распределение энергии транзакции по состояниям (SF{res.sf})")
-        ax1.grid(axis="y", linestyle="--", alpha=0.5)
-        ax1.legend()
-        show_terminal_plot(fig1)
+            fig1, ax1 = plt.subplots(figsize=(6.5, 3.8))
+            x_idx = np.arange(len(df_states))
+            ax1.bar(x_idx, df_states["E радио, мДж"], label="Цепь 1: Радиомодуль", color="#1f77b4")
+            ax1.bar(
+                x_idx,
+                df_states["E платы МК, мДж"],
+                bottom=df_states["E радио, мДж"],
+                label="Цепь 2: Плата МК + датчик",
+                color="#ff7f0e",
+            )
+            ax1.set_xticks(x_idx)
+            ax1.set_xticklabels(df_states["Состояние"])
+            ax1.set_ylabel("Энергия состояния, мДж")
+            ax1.set_title(f"Распределение энергии транзакции по состояниям (SF{res.sf})")
+            ax1.grid(axis="y", linestyle="--", alpha=0.5)
+            ax1.legend()
+            show_terminal_plot(fig1)
 
-    with col_right:
-        st.subheader("Проверка гипотезы Г1: SF7..SF12 (Время в эфире vs Энергия)")
-        sfs = [7, 8, 9, 10, 11, 12]
-        toa_list, e_tx_rx_list, rx2_share_list = [], [], []
-        for s in sfs:
-            r_s = evaluate_scenario(sf=s, adr_enabled=False)
-            toa_list.append(r_s.profile.states[CLASS_A_ACTIVE_SEQUENCE[1]][PowerCircuit.RADIO].duration_ms)
-            e_tx_rx_list.append(r_s.e_tx_rx_cycle_mj)
-            rx2_share_list.append(r_s.share_rx2_in_tx_rx_pct)
+        with col_right:
+            st.subheader("Проверка гипотезы Г1: SF7..SF12 (Время в эфире vs Энергия)")
+            sfs = [7, 8, 9, 10, 11, 12]
+            toa_list, e_tx_rx_list, rx2_share_list = [], [], []
+            for s in sfs:
+                r_s = evaluate_scenario(sf=s, adr_enabled=False)
+                toa_list.append(r_s.profile.states[CLASS_A_ACTIVE_SEQUENCE[1]][PowerCircuit.RADIO].duration_ms)
+                e_tx_rx_list.append(r_s.e_tx_rx_cycle_mj)
+                rx2_share_list.append(r_s.share_rx2_in_tx_rx_pct)
 
-        download_csv("Скачать серию Г1 CSV", pd.DataFrame({
-            "sf": sfs, "payload_bytes": payload_bytes, "toa_ms": toa_list,
-            "transaction_energy_mj": e_tx_rx_list, "rx2_share_transaction_pct": rx2_share_list,
-        }), "g1_sf.csv")
-        toa_ratio = toa_list[-1] / toa_list[0]
-        e_ratio = e_tx_rx_list[-1] / e_tx_rx_list[0]
-        st.info(
-            f"**Вывод по Г1 (при L = {payload_bytes} байт):** переход от SF7 к SF12 увеличивает "
-            f"время передачи в **{toa_ratio:.1f} раза**, тогда как полная энергия радиотранзакции "
-            f"возрастает лишь в **{e_ratio:.1f} раза** (за счёт фиксированных настроек RX2 выбранного плана и константных затрат на пробуждение/ожидание)."
-        )
+            download_csv("Скачать серию Г1 CSV", pd.DataFrame({
+                "sf": sfs, "payload_bytes": payload_bytes, "toa_ms": toa_list,
+                "transaction_energy_mj": e_tx_rx_list, "rx2_share_transaction_pct": rx2_share_list,
+            }), "g1_sf.csv")
+            toa_ratio = toa_list[-1] / toa_list[0]
+            e_ratio = e_tx_rx_list[-1] / e_tx_rx_list[0]
+            st.info(
+                f"**Вывод по Г1 (при L = {payload_bytes} байт):** переход от SF7 к SF12 увеличивает "
+                f"время передачи в **{toa_ratio:.1f} раза**, тогда как полная энергия радиотранзакции "
+                f"возрастает лишь в **{e_ratio:.1f} раза** (за счёт фиксированных настроек RX2 выбранного плана и константных затрат на пробуждение/ожидание)."
+            )
 
-        fig2, ax2 = plt.subplots(figsize=(6.5, 4.0))
-        ax2_twin = ax2.twinx()
-        p1 = ax2.plot(sfs, toa_list, "o-", color="#1f77b4", linewidth=2, label="Время передачи ToA, мс")
-        p2 = ax2_twin.plot(sfs, e_tx_rx_list, "s--", color="#d62728", linewidth=2, label="Энергия транзакции E_ц, мДж")
-        ax2.set_xlabel("Коэффициент расширения спектра SF")
-        ax2.set_ylabel("Время в эфире ToA, мс", color="#1f77b4")
-        ax2_twin.set_ylabel("Энергия транзакции, мДж", color="#d62728")
-        ax2.set_title("Сравнение роста времени передачи и полной энергии транзакции")
-        ax2.grid(True, linestyle="--", alpha=0.5)
-        lines = p1 + p2
-        labels = [l.get_label() for l in lines]
-        ax2.legend(lines, labels, loc="upper left")
-        show_terminal_plot(fig2)
+            fig2, ax2 = plt.subplots(figsize=(6.5, 4.0))
+            ax2_twin = ax2.twinx()
+            p1 = ax2.plot(sfs, toa_list, "o-", color="#1f77b4", linewidth=2, label="Время передачи ToA, мс")
+            p2 = ax2_twin.plot(sfs, e_tx_rx_list, "s--", color="#d62728", linewidth=2, label="Энергия транзакции E_ц, мДж")
+            ax2.set_xlabel("Коэффициент расширения спектра SF")
+            ax2.set_ylabel("Время в эфире ToA, мс", color="#1f77b4")
+            ax2_twin.set_ylabel("Энергия транзакции, мДж", color="#d62728")
+            ax2.set_title("Сравнение роста времени передачи и полной энергии транзакции")
+            ax2.grid(True, linestyle="--", alpha=0.5)
+            lines = p1 + p2
+            labels = [l.get_label() for l in lines]
+            ax2.legend(lines, labels, loc="upper left")
+            show_terminal_plot(fig2)
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 2: РЕЖИМЫ СНА, ПЕРИОД ПЕРЕДАЧИ И КАЛИБРОВКА (Г2, Г6)
 # ---------------------------------------------------------------------
-with tabs[1]:
-    c_g2, c_g6 = st.columns(2)
+if tabs[1].open:
+    with tabs[1]:
+        c_g2, c_g6 = st.columns(2)
 
-    with c_g2:
-        st.subheader("Гипотеза Г2: Срок службы от периода передачи T_tx")
-        periods_min = np.logspace(0, np.log10(1440), 25)
-        curves = {}
-        g2_rows = []
-        for label, kw in [
-            ("SF7 + Глубокий сон", {"sf": 7, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
-            ("SF12 + Глубокий сон", {"sf": 12, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
-            ("SF7 + Неглубокий сон (Light/Idle)", {"sf": 7, "sleep_mode": "light_sleep" if mcu_choice == "K1_ESP32" else "idle"}),
-        ]:
-            results = [
-                evaluate_scenario(
-                    adr_enabled=False, device_class="A",
-                    tx_period_s=float(p_m) * 60.0,
-                    **kw,
-                )
-                for p_m in periods_min
-            ]
-            curves[label] = [result.battery.lifetime_years for result in results]
-            g2_rows.extend({
-                "sf": result.sf, "sleep_mode": result.sleep_mode, "period_s": result.tx_period_s,
-                "mean_current_ma": result.i_avg_total_ma, "sleep_share_pct": result.share_sleep_pct,
-                "lifetime_years": result.battery.lifetime_years,
-            } for result in results)
+        with c_g2:
+            st.subheader("Гипотеза Г2: Срок службы от периода передачи T_tx")
+            periods_min = np.logspace(0, np.log10(1440), 25)
+            curves = {}
+            g2_rows = []
+            for label, kw in [
+                ("SF7 + Глубокий сон", {"sf": 7, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
+                ("SF12 + Глубокий сон", {"sf": 12, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
+                ("SF7 + Неглубокий сон (Light/Idle)", {"sf": 7, "sleep_mode": "light_sleep" if mcu_choice == "K1_ESP32" else "idle"}),
+            ]:
+                results = [
+                    evaluate_scenario(
+                        adr_enabled=False, device_class="A",
+                        tx_period_s=float(p_m) * 60.0,
+                        **kw,
+                    )
+                    for p_m in periods_min
+                ]
+                curves[label] = [result.battery.lifetime_years for result in results]
+                g2_rows.extend({
+                    "sf": result.sf, "sleep_mode": result.sleep_mode, "period_s": result.tx_period_s,
+                    "mean_current_ma": result.i_avg_total_ma, "sleep_share_pct": result.share_sleep_pct,
+                    "lifetime_years": result.battery.lifetime_years,
+                } for result in results)
 
-        download_csv("Скачать серию Г2 CSV", pd.DataFrame(g2_rows), "g2_sleep_period.csv")
-        fig_g2, ax_g2 = plt.subplots(figsize=(6.2, 4.2))
-        for label, vals in curves.items():
-            ax_g2.plot(periods_min, vals, linewidth=2, label=label)
-        ax_g2.set_xscale("log")
-        ax_g2.set_xlabel("Период передачи T_tx, мин (лог. шкала)")
-        ax_g2.set_ylabel("Срок автономной работы, лет")
-        ax_g2.set_title("Влияние режима сна vs SF при росте периода передачи")
-        ax_g2.grid(True, which="both", linestyle="--", alpha=0.5)
-        ax_g2.legend()
-        show_terminal_plot(fig_g2)
+            download_csv("Скачать серию Г2 CSV", pd.DataFrame(g2_rows), "g2_sleep_period.csv")
+            fig_g2, ax_g2 = plt.subplots(figsize=(6.2, 4.2))
+            for label, vals in curves.items():
+                ax_g2.plot(periods_min, vals, linewidth=2, label=label)
+            ax_g2.set_xscale("log")
+            ax_g2.set_xlabel("Период передачи T_tx, мин (лог. шкала)")
+            ax_g2.set_ylabel("Срок автономной работы, лет")
+            ax_g2.set_title("Влияние режима сна vs SF при росте периода передачи")
+            ax_g2.grid(True, which="both", linestyle="--", alpha=0.5)
+            ax_g2.legend()
+            show_terminal_plot(fig_g2)
 
-        # Время безубыточности по формуле (2.1)
-        esp_modes = active_cfg["mcu_configs"]["K1_ESP32"]["sleep_modes"]
-        t_be = calc_sleep_breakeven_time_s(
-            e_wu_shallow_uj=esp_modes["light_sleep"]["wakeup_energy_uj"],
-            e_wu_deep_uj=esp_modes["deep_sleep"]["wakeup_energy_uj"],
-            i_sleep_shallow_ua=esp_modes["light_sleep"]["current_ma"] * 1000.0,
-            i_sleep_deep_ua=esp_modes["deep_sleep"]["current_ma"] * 1000.0,
+            # Время безубыточности по формуле (2.1)
+            esp_modes = active_cfg["mcu_configs"]["K1_ESP32"]["sleep_modes"]
+            t_be = calc_sleep_breakeven_time_s(
+                e_wu_shallow_uj=esp_modes["light_sleep"]["wakeup_energy_uj"],
+                e_wu_deep_uj=esp_modes["deep_sleep"]["wakeup_energy_uj"],
+                i_sleep_shallow_ua=esp_modes["light_sleep"]["current_ma"] * 1000.0,
+                i_sleep_deep_ua=esp_modes["deep_sleep"]["current_ma"] * 1000.0,
+            )
+            st.success(
+                f"**Формула (2.1):** Время безубыточности перехода из `light_sleep` в `deep_sleep` "
+                f"для ESP32 составляет **$t_{{be}} = {t_be:.2f}$ с**."
+            )
+
+        with c_g6:
+            st.subheader("Г6. Профили модели при текущих настройках")
+            r_apr = evaluate_node_energy_budget(configs["apriori"], **node_parameters)
+            r_cal = evaluate_node_energy_budget(configs["calibrated"], **node_parameters)
+
+            comp_df = pd.DataFrame([
+                ["Ток сна узла, мкА", r_apr.i_sleep_total_ua, r_cal.i_sleep_total_ua],
+                ["Энергия транзакции, мДж", r_apr.e_tx_rx_cycle_mj, r_cal.e_tx_rx_cycle_mj],
+                ["Средний ток, мкА", r_apr.i_avg_total_ma * 1000, r_cal.i_avg_total_ma * 1000],
+                ["Срок службы, лет", r_apr.battery.lifetime_years, r_cal.battery.lifetime_years],
+            ], columns=["Показатель", "Априорная", calibrated_label])
+            st.dataframe(comp_df.round(3), width="stretch", hide_index=True)
+            download_csv("Скачать сравнение профилей CSV", comp_df, "g6_model_profiles.csv")
+
+            fig_g6, ax_g6 = plt.subplots(figsize=(6.2, 3.5))
+            categories = ["Априорная", "Calibrated\n(шаблон)" if calibrated_is_placeholder else "Calibrated"]
+            values_years = [r_apr.battery.lifetime_years, r_cal.battery.lifetime_years]
+            bars = ax_g6.bar(categories, values_years, color=["#2ca02c", "#d62728"], width=0.45)
+            ax_g6.set_ylabel("Расчётный срок службы, лет")
+            ax_g6.set_title(f"Срок службы по двум профилям (период {tx_period_min} мин)")
+            ax_g6.bar_label(bars, fmt="%.2f лет")
+            ax_g6.grid(axis="y", linestyle="--", alpha=0.5)
+            show_terminal_plot(fig_g6)
+
+        st.subheader("Г6. Сравнение со стендом DRF1278F")
+        bench = load_config(DRF1278F_BENCH_PATH)
+        bench_period_s = st.selectbox("Период для сравнения со стендом", bench["periods_s"],
+                                      format_func=lambda seconds: f"{seconds // 60} мин", key="g6_bench_period")
+        st.caption(
+            "Прогоны 11–14: ESP32 DevKit V1, 80 МГц, DRF1278F, +7 дБм, 12 байт. "
+            "Настройки сравнения заданы протоколом стенда."
         )
-        st.success(
-            f"**Формула (2.1):** Время безубыточности перехода из `light_sleep` в `deep_sleep` "
-            f"для ESP32 составляет **$t_{{be}} = {t_be:.2f}$ с**."
+        bench_df = build_g6_comparison(configs, bench, bench_period_s)
+        bench_columns = {
+            "run": "Прогон", "sf": "SF", "sleep_mode": "Межпакетный сон",
+            "sleep_vin_ma": "Замер HOLD на VIN, мА",
+            "window_charge_vin_mc": "Заряд активного окна VIN, мКл",
+            "avg_apriori_ma": "I ср. apriori, мА", "avg_calibrated_ma": "I ср. calibrated, мА",
+            "reconstructed_avg_vin_ma": "I ср. VIN, реконструкция, мА",
+        }
+        st.dataframe(bench_df[list(bench_columns)].rename(columns=bench_columns).round(4),
+                     width="stretch", hide_index=True)
+        download_csv("Скачать сравнение со стендом CSV", bench_df, f"g6_drf1278f_{bench_period_s}s.csv")
+        st.download_button(
+            "Скачать стендовые серии Г1–Г6 ZIP", get_bench_csv_bundle(configs, bench),
+            file_name="drf1278f_g1_g6_csv.zip", mime="application/zip", on_click="ignore",
+            help="Шесть CSV по фиксированным настройкам стенда. Г4 содержит профили A01–A03.",
         )
-
-    with c_g6:
-        st.subheader("Г6. Профили модели при текущих настройках")
-        r_apr = evaluate_node_energy_budget(configs["apriori"], **node_parameters)
-        r_cal = evaluate_node_energy_budget(configs["calibrated"], **node_parameters)
-
-        comp_df = pd.DataFrame([
-            ["Ток сна узла, мкА", r_apr.i_sleep_total_ua, r_cal.i_sleep_total_ua],
-            ["Энергия транзакции, мДж", r_apr.e_tx_rx_cycle_mj, r_cal.e_tx_rx_cycle_mj],
-            ["Средний ток, мкА", r_apr.i_avg_total_ma * 1000, r_cal.i_avg_total_ma * 1000],
-            ["Срок службы, лет", r_apr.battery.lifetime_years, r_cal.battery.lifetime_years],
-        ], columns=["Показатель", "Априорная", calibrated_label])
-        st.dataframe(comp_df.round(3), width="stretch", hide_index=True)
-        download_csv("Скачать сравнение профилей CSV", comp_df, "g6_model_profiles.csv")
-
-        fig_g6, ax_g6 = plt.subplots(figsize=(6.2, 3.5))
-        categories = ["Априорная", "Calibrated\n(шаблон)" if calibrated_is_placeholder else "Calibrated"]
-        values_years = [r_apr.battery.lifetime_years, r_cal.battery.lifetime_years]
-        bars = ax_g6.bar(categories, values_years, color=["#2ca02c", "#d62728"], width=0.45)
-        ax_g6.set_ylabel("Расчётный срок службы, лет")
-        ax_g6.set_title(f"Срок службы по двум профилям (период {tx_period_min} мин)")
-        ax_g6.bar_label(bars, fmt="%.2f лет")
-        ax_g6.grid(axis="y", linestyle="--", alpha=0.5)
-        show_terminal_plot(fig_g6)
-
-    st.subheader("Г6. Сравнение со стендом DRF1278F")
-    bench = load_config(DRF1278F_BENCH_PATH)
-    bench_period_s = st.selectbox("Период для сравнения со стендом", bench["periods_s"],
-                                  format_func=lambda seconds: f"{seconds // 60} мин", key="g6_bench_period")
-    st.caption(
-        "Прогоны 11–14: ESP32 DevKit V1, 80 МГц, DRF1278F, +7 дБм, 12 байт. "
-        "Настройки сравнения заданы протоколом стенда."
-    )
-    bench_df = build_g6_comparison(configs, bench, bench_period_s)
-    bench_columns = {
-        "run": "Прогон", "sf": "SF", "sleep_mode": "Межпакетный сон",
-        "sleep_vin_ma": "Замер HOLD на VIN, мА",
-        "window_charge_vin_mc": "Заряд активного окна VIN, мКл",
-        "avg_apriori_ma": "I ср. apriori, мА", "avg_calibrated_ma": "I ср. calibrated, мА",
-        "reconstructed_avg_vin_ma": "I ср. VIN, реконструкция, мА",
-    }
-    st.dataframe(bench_df[list(bench_columns)].rename(columns=bench_columns).round(4),
-                 width="stretch", hide_index=True)
-    download_csv("Скачать сравнение со стендом CSV", bench_df, f"g6_drf1278f_{bench_period_s}s.csv")
-    st.download_button(
-        "Скачать стендовые серии Г1–Г6 ZIP", get_bench_csv_bundle(configs, bench),
-        file_name="drf1278f_g1_g6_csv.zip", mime="application/zip", on_click="ignore",
-        help="Шесть CSV по фиксированным настройкам стенда. Г4 содержит профили A01–A03.",
-    )
-    st.caption(
-        "HOLD и заряд окна измерены на входе VIN. Средний ток VIN восстановлен из этих замеров, "
-        "в том числе для периода 3 минуты. Токи модели приведены к её опорной шине. "
-        "Проверка порога погрешности 10 % требует независимой записи полного цикла на той же границе питания."
-    )
+        st.caption(
+            "HOLD и заряд окна измерены на входе VIN. Средний ток VIN восстановлен из этих замеров, "
+            "в том числе для периода 3 минуты. Токи модели приведены к её опорной шине. "
+            "Проверка порога погрешности 10 % требует независимой записи полного цикла на той же границе питания."
+        )
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 3: ПОВЕДЕНИЕ В ОЖИДАНИИ (Г5) И КЛАСС B (Г3)
 # ---------------------------------------------------------------------
-with tabs[2]:
-    c_g5, c_g3 = st.columns(2)
+if tabs[2].open:
+    with tabs[2]:
+        c_g5, c_g3 = st.columns(2)
 
-    with c_g5:
-        st.subheader("Гипотеза Г5: Частота МК vs Режим в паузах WAIT_RX1/RX2")
-        freqs = [80, 160, 240] if mcu_choice == "K1_ESP32" else [2, 4, 8]
-        g5_results = {
-            mode: [evaluate_scenario(cpu_freq_mhz=f, wait_mode=mode) for f in freqs]
-            for mode in ("light_sleep", "active")
-        }
-        e_light = [r.e_tx_rx_cycle_mj for r in g5_results["light_sleep"]]
-        e_active = [r.e_tx_rx_cycle_mj for r in g5_results["active"]]
-        download_csv("Скачать серию Г5 CSV", pd.DataFrame([
-            {
-                "sf": r.sf, "cpu_mhz": r.cpu_freq_mhz, "wait_mode": mode,
-                "transaction_energy_mj": r.e_tx_rx_cycle_mj, "transaction_charge_mc": r.q_tx_rx_total_mc,
+        with c_g5:
+            st.subheader("Гипотеза Г5: Частота МК vs Режим в паузах WAIT_RX1/RX2")
+            freqs = [80, 160, 240] if mcu_choice == "K1_ESP32" else [2, 4, 8]
+            g5_results = {
+                mode: [evaluate_scenario(cpu_freq_mhz=f, wait_mode=mode) for f in freqs]
+                for mode in ("light_sleep", "active")
             }
-            for mode, results in g5_results.items() for r in results
-        ]), "g5_wait_modes.csv")
+            e_light = [r.e_tx_rx_cycle_mj for r in g5_results["light_sleep"]]
+            e_active = [r.e_tx_rx_cycle_mj for r in g5_results["active"]]
+            download_csv("Скачать серию Г5 CSV", pd.DataFrame([
+                {
+                    "sf": r.sf, "cpu_mhz": r.cpu_freq_mhz, "wait_mode": mode,
+                    "transaction_energy_mj": r.e_tx_rx_cycle_mj, "transaction_charge_mc": r.q_tx_rx_total_mc,
+                }
+                for mode, results in g5_results.items() for r in results
+            ]), "g5_wait_modes.csv")
 
-        fig_g5, ax_g5 = plt.subplots(figsize=(6.0, 4.0))
-        x_f = np.arange(len(freqs))
-        w = 0.35
-        b1 = ax_g5.bar(x_f - w / 2, e_light, w, label="Ожидание: Light Sleep / Idle", color="#1f77b4")
-        b2 = ax_g5.bar(x_f + w / 2, e_active, w, label="Ожидание: Активное (Active)", color="#ff7f0e")
-        ax_g5.set_xticks(x_f)
-        ax_g5.set_xticklabels([f"{f} МГц" for f in freqs])
-        ax_g5.set_ylabel("Энергия транзакции E_ц, мДж")
-        ax_g5.set_title("Влияние поведения МК в паузах приёма против тактовой частоты")
-        ax_g5.legend()
-        ax_g5.grid(axis="y", linestyle="--", alpha=0.5)
-        show_terminal_plot(fig_g5)
+            fig_g5, ax_g5 = plt.subplots(figsize=(6.0, 4.0))
+            x_f = np.arange(len(freqs))
+            w = 0.35
+            b1 = ax_g5.bar(x_f - w / 2, e_light, w, label="Ожидание: Light Sleep / Idle", color="#1f77b4")
+            b2 = ax_g5.bar(x_f + w / 2, e_active, w, label="Ожидание: Активное (Active)", color="#ff7f0e")
+            ax_g5.set_xticks(x_f)
+            ax_g5.set_xticklabels([f"{f} МГц" for f in freqs])
+            ax_g5.set_ylabel("Энергия транзакции E_ц, мДж")
+            ax_g5.set_title("Влияние поведения МК в паузах приёма против тактовой частоты")
+            ax_g5.legend()
+            ax_g5.grid(axis="y", linestyle="--", alpha=0.5)
+            show_terminal_plot(fig_g5)
 
-    with c_g3:
-        st.subheader("Гипотеза Г3: Надбавка среднего тока в Классе B")
-        modes_b = [("Класс A", "A", None), ("Класс B (k=7, 128 с)", "B", 7), ("Класс B (k=4, 16 с)", "B", 4), ("Класс B (k=1, 2 с)", "B", 1)]
-        i_base_list, i_addon_list = [], []
-        g3_rows = []
-        for _, cl, k_item in modes_b:
-            r_b = evaluate_scenario(device_class=cl, ping_periodicity_k=k_item)
-            i_base_list.append(r_b.i_avg_class_a_ma * 1000.0)
-            i_addon_list.append(r_b.delta_i_class_b_ma * 1000.0)
-            g3_rows.append({
-                "class": cl, "k": k_item, "sf": r_b.sf, "period_s": r_b.tx_period_s,
-                "class_a_current_ma": r_b.i_avg_class_a_ma, "class_b_addon_ma": r_b.delta_i_class_b_ma,
-                "mean_current_ma": r_b.i_avg_total_ma, "addon_share_pct": r_b.share_class_b_pct,
-            })
+        with c_g3:
+            st.subheader("Гипотеза Г3: Надбавка среднего тока в Классе B")
+            modes_b = [("Класс A", "A", None), ("Класс B (k=7, 128 с)", "B", 7), ("Класс B (k=4, 16 с)", "B", 4), ("Класс B (k=1, 2 с)", "B", 1)]
+            i_base_list, i_addon_list = [], []
+            g3_rows = []
+            for _, cl, k_item in modes_b:
+                r_b = evaluate_scenario(device_class=cl, ping_periodicity_k=k_item)
+                i_base_list.append(r_b.i_avg_class_a_ma * 1000.0)
+                i_addon_list.append(r_b.delta_i_class_b_ma * 1000.0)
+                g3_rows.append({
+                    "class": cl, "k": k_item, "sf": r_b.sf, "period_s": r_b.tx_period_s,
+                    "class_a_current_ma": r_b.i_avg_class_a_ma, "class_b_addon_ma": r_b.delta_i_class_b_ma,
+                    "mean_current_ma": r_b.i_avg_total_ma, "addon_share_pct": r_b.share_class_b_pct,
+                })
 
-        download_csv("Скачать серию Г3 CSV", pd.DataFrame(g3_rows).astype({"k": "Int64"}), "g3_class_b.csv")
-        fig_g3, ax_g3 = plt.subplots(figsize=(6.0, 4.0))
-        labels_b = [m[0] for m in modes_b]
-        ax_g3.bar(labels_b, i_base_list, label="Базовый расход Класса A, мкА", color="#2ca02c")
-        ax_g3.bar(labels_b, i_addon_list, bottom=i_base_list, label="Надбавка Класса B (маяки + ping), мкА", color="#d62728")
-        ax_g3.set_ylabel("Средний ток потребления, мкА")
-        ax_g3.set_title("Доминирование ping-слотов при малых значениях периодичности k")
-        ax_g3.legend()
-        ax_g3.grid(axis="y", linestyle="--", alpha=0.5)
-        plt.xticks(rotation=12)
-        show_terminal_plot(fig_g3)
+            download_csv("Скачать серию Г3 CSV", pd.DataFrame(g3_rows).astype({"k": "Int64"}), "g3_class_b.csv")
+            fig_g3, ax_g3 = plt.subplots(figsize=(6.0, 4.0))
+            labels_b = [m[0] for m in modes_b]
+            ax_g3.bar(labels_b, i_base_list, label="Базовый расход Класса A, мкА", color="#2ca02c")
+            ax_g3.bar(labels_b, i_addon_list, bottom=i_base_list, label="Надбавка Класса B (маяки + ping), мкА", color="#d62728")
+            ax_g3.set_ylabel("Средний ток потребления, мкА")
+            ax_g3.set_title("Доминирование ping-слотов при малых значениях периодичности k")
+            ax_g3.legend()
+            ax_g3.grid(axis="y", linestyle="--", alpha=0.5)
+            plt.xticks(rotation=12)
+            show_terminal_plot(fig_g3)
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 4: ДАЛЬНОСТЬ И ЭФФЕКТИВНОСТЬ ADR (Г4)
 # ---------------------------------------------------------------------
-with tabs[3]:
-    st.write(
-        f"Uplink: порог шлюза {res.adr_info.receiver_sensitivity_dbm:.1f} дБм, "
-        f"запас {res.adr_info.link_margin_db:.1f} дБ. "
-        f"Downlink: пороги узла RX1 {res.rx1_sensitivity_dbm:.1f} / RX2 {res.rx2_sensitivity_dbm:.1f} дБм, "
-        f"запас RX1 {res.downlink_rx1_margin_db:.1f} / RX2 {res.downlink_rx2_margin_db:.1f} дБ."
-    )
-    if not res.link_feasible:
-        st.warning("Связь в обоих направлениях не обеспечена: проверьте запасы uplink и downlink.")
-    if res.class_b_link_feasible is not None:
-        st.caption(
-            f"Класс B: запас приёма маяка {res.beacon_margin_db:.1f} дБ, "
-            f"ping-slot {res.ping_slot_margin_db:.1f} дБ."
+if tabs[3].open:
+    with tabs[3]:
+        st.write(
+            f"Uplink: порог шлюза {res.adr_info.receiver_sensitivity_dbm:.1f} дБм, "
+            f"запас {res.adr_info.link_margin_db:.1f} дБ. "
+            f"Downlink: пороги узла RX1 {res.rx1_sensitivity_dbm:.1f} / RX2 {res.rx2_sensitivity_dbm:.1f} дБм, "
+            f"запас RX1 {res.downlink_rx1_margin_db:.1f} / RX2 {res.downlink_rx2_margin_db:.1f} дБ."
         )
-    st.subheader("Гипотеза Г4: Зависимость выбранного SF и энергии транзакции от расстояния (ADR вкл. vs SF12 фикс.)")
-    dists = active_cfg["experiment_grid"]["factors"]["distance_km_levels"]
-    sf_adr_list, e_adr_list, e_fixed_list, g4_rows = [], [], [], []
+        if not res.link_feasible:
+            st.warning("Связь в обоих направлениях не обеспечена: проверьте запасы uplink и downlink.")
+        if res.class_b_link_feasible is not None:
+            st.caption(
+                f"Класс B: запас приёма маяка {res.beacon_margin_db:.1f} дБ, "
+                f"ping-slot {res.ping_slot_margin_db:.1f} дБ."
+            )
+        st.subheader("Гипотеза Г4: Зависимость выбранного SF и энергии транзакции от расстояния (ADR вкл. vs SF12 фикс.)")
+        dists = active_cfg["experiment_grid"]["factors"]["distance_km_levels"]
+        sf_adr_list, e_adr_list, e_fixed_list, g4_rows = [], [], [], []
 
-    for d in dists:
-        r_on = evaluate_scenario(adr_enabled=True, distance_km=d)
-        r_off = evaluate_scenario(adr_enabled=False, sf=12, distance_km=d)
-        sf_adr_list.append(r_on.sf)
-        e_adr_list.append(r_on.e_tx_rx_cycle_mj)
-        e_fixed_list.append(r_off.e_tx_rx_cycle_mj)
-        g4_rows.append({
-            "distance_km": d, "sf_adr": r_on.sf, "sf_fixed": r_off.sf,
-            "tx_power_adr_dbm": r_on.tx_power_dbm, "tx_power_fixed_dbm": r_off.tx_power_dbm,
-            "energy_adr_mj": r_on.e_tx_rx_cycle_mj, "energy_fixed_mj": r_off.e_tx_rx_cycle_mj,
-            "snr_adr_db": r_on.adr_info.snr_db,
-            "link_adr_feasible": r_on.link_feasible, "link_fixed_feasible": r_off.link_feasible,
-        })
+        for d in dists:
+            r_on = evaluate_scenario(adr_enabled=True, distance_km=d)
+            r_off = evaluate_scenario(adr_enabled=False, sf=12, distance_km=d)
+            sf_adr_list.append(r_on.sf)
+            e_adr_list.append(r_on.e_tx_rx_cycle_mj)
+            e_fixed_list.append(r_off.e_tx_rx_cycle_mj)
+            g4_rows.append({
+                "distance_km": d, "sf_adr": r_on.sf, "sf_fixed": r_off.sf,
+                "tx_power_adr_dbm": r_on.tx_power_dbm, "tx_power_fixed_dbm": r_off.tx_power_dbm,
+                "energy_adr_mj": r_on.e_tx_rx_cycle_mj, "energy_fixed_mj": r_off.e_tx_rx_cycle_mj,
+                "snr_adr_db": r_on.adr_info.snr_db,
+                "link_adr_feasible": r_on.link_feasible, "link_fixed_feasible": r_off.link_feasible,
+            })
 
-    download_csv("Скачать расчёт Г4 CSV", pd.DataFrame(g4_rows), "g4_adr_distance.csv")
-    c_adr1, c_adr2 = st.columns(2)
-    with c_adr1:
-        fig_adr1, ax_adr1 = plt.subplots(figsize=(6.0, 3.8))
-        ax_adr1.plot(dists, e_fixed_list, "r--", linewidth=2, label="ADR выкл. (фиксированный SF12)")
-        ax_adr1.plot(dists, e_adr_list, "bo-", linewidth=2, label="ADR вкл. (адаптивный выбор SF)")
-        ax_adr1.set_xlabel("Расстояние до шлюза d, км")
-        ax_adr1.set_ylabel("Энергия транзакции E_ц, мДж")
-        ax_adr1.set_title("Экономия энергии передачи за счёт механизма ADR")
-        ax_adr1.grid(True, linestyle="--", alpha=0.5)
-        ax_adr1.legend()
-        show_terminal_plot(fig_adr1)
+        download_csv("Скачать расчёт Г4 CSV", pd.DataFrame(g4_rows), "g4_adr_distance.csv")
+        c_adr1, c_adr2 = st.columns(2)
+        with c_adr1:
+            fig_adr1, ax_adr1 = plt.subplots(figsize=(6.0, 3.8))
+            ax_adr1.plot(dists, e_fixed_list, "r--", linewidth=2, label="ADR выкл. (фиксированный SF12)")
+            ax_adr1.plot(dists, e_adr_list, "bo-", linewidth=2, label="ADR вкл. (адаптивный выбор SF)")
+            ax_adr1.set_xlabel("Расстояние до шлюза d, км")
+            ax_adr1.set_ylabel("Энергия транзакции E_ц, мДж")
+            ax_adr1.set_title("Экономия энергии передачи за счёт механизма ADR")
+            ax_adr1.grid(True, linestyle="--", alpha=0.5)
+            ax_adr1.legend()
+            show_terminal_plot(fig_adr1)
 
-    with c_adr2:
-        fig_adr2, ax_adr2 = plt.subplots(figsize=(6.0, 3.8))
-        ax_adr2.step(dists, sf_adr_list, where="mid", color="#9467bd", linewidth=2.5, marker="o")
-        ax_adr2.set_xlabel("Расстояние до шлюза d, км")
-        ax_adr2.set_ylabel("Установившийся SF")
-        ax_adr2.set_yticks([7, 8, 9, 10, 11, 12])
-        ax_adr2.set_title("Ступенчатое переключение SF алгоритмом ADR (формула 2.7)")
-        ax_adr2.grid(True, linestyle="--", alpha=0.5)
-        show_terminal_plot(fig_adr2)
+        with c_adr2:
+            fig_adr2, ax_adr2 = plt.subplots(figsize=(6.0, 3.8))
+            ax_adr2.step(dists, sf_adr_list, where="mid", color="#9467bd", linewidth=2.5, marker="o")
+            ax_adr2.set_xlabel("Расстояние до шлюза d, км")
+            ax_adr2.set_ylabel("Установившийся SF")
+            ax_adr2.set_yticks([7, 8, 9, 10, 11, 12])
+            ax_adr2.set_title("Ступенчатое переключение SF алгоритмом ADR (формула 2.7)")
+            ax_adr2.grid(True, linestyle="--", alpha=0.5)
+            show_terminal_plot(fig_adr2)
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 5: АНАЛИЗ ЧУВСТВИТЕЛЬНОСТИ (Ф. 2.11) И МАТРИЦА ПФЭ 2^3 (Ф. 2.12)
 # ---------------------------------------------------------------------
-with tabs[4]:
-    c_sens, c_pfe = st.columns(2)
+if tabs[4].open:
+    with tabs[4]:
+        c_sens, c_pfe = st.columns(2)
 
-    with c_sens:
-        st.subheader(f"Диаграмма чувствительности (T_tx = {tx_period_min} мин)")
-        sens_items = compute_sensitivity_ranking(
-            active_cfg,
-            tx_period_s=float(tx_period_min) * 60.0,
-            evaluation_overrides={
-                **radio_overrides,
-                "mcu_config": mcu_choice,
-                "cpu_freq_mhz": float(cpu_freq),
-                "sleep_mode": sleep_mode,
-                "wait_mode": wait_mode,
-                "battery_type": battery_type,
-            },
-        )
-        fig_sens, ax_sens = plt.subplots(figsize=(6.0, 4.2))
-        names = [f"{it.factor_name} ({it.base_value} → {it.varied_value})" for it in reversed(sens_items)]
-        vals = [it.rel_lifetime_change_pct for it in reversed(sens_items)]
-        colors = ["#d62728" if v < 0 else "#2ca02c" for v in vals]
-        ax_sens.barh(names, vals, color=colors)
-        ax_sens.axvline(0, color="black", linewidth=0.8)
-        ax_sens.set_xlabel("Относительное изменение срока службы ΔT / T₀, %")
-        ax_sens.set_title("Ранжирование факторов по влиянию на срок службы")
-        ax_sens.grid(axis="x", linestyle="--", alpha=0.5)
-        show_terminal_plot(fig_sens)
+        with c_sens:
+            st.subheader(f"Диаграмма чувствительности (T_tx = {tx_period_min} мин)")
+            sens_items = compute_sensitivity_ranking(
+                active_cfg,
+                tx_period_s=float(tx_period_min) * 60.0,
+                evaluation_overrides={
+                    **radio_overrides,
+                    "mcu_config": mcu_choice,
+                    "cpu_freq_mhz": float(cpu_freq),
+                    "sleep_mode": sleep_mode,
+                    "wait_mode": wait_mode,
+                    "battery_type": battery_type,
+                },
+            )
+            fig_sens, ax_sens = plt.subplots(figsize=(6.0, 4.2))
+            names = [f"{it.factor_name} ({it.base_value} → {it.varied_value})" for it in reversed(sens_items)]
+            vals = [it.rel_lifetime_change_pct for it in reversed(sens_items)]
+            colors = ["#d62728" if v < 0 else "#2ca02c" for v in vals]
+            ax_sens.barh(names, vals, color=colors)
+            ax_sens.axvline(0, color="black", linewidth=0.8)
+            ax_sens.set_xlabel("Относительное изменение срока службы ΔT / T₀, %")
+            ax_sens.set_title("Ранжирование факторов по влиянию на срок службы")
+            ax_sens.grid(axis="x", linestyle="--", alpha=0.5)
+            show_terminal_plot(fig_sens)
 
-    with c_pfe:
-        st.subheader("Полный факторный эксперимент ПФЭ 2³ (Таблица 2.6)")
-        pfe_res = run_pfe_2_3_experiment(
-            active_cfg,
-            tx_period_s=60.0,
-            evaluation_overrides={
-                **radio_overrides,
-                "mcu_config": mcu_choice,
-                "cpu_freq_mhz": float(cpu_freq),
-                "wait_mode": wait_mode,
-                "battery_type": battery_type,
-            },
-        )
-        pfe_rows = []
-        for term, val in pfe_res.coefficients.items():
-            row = {"Коэффициент": term, "Значение b_j": round(val, 4)}
-            if pfe_res.significant_terms is not None:
-                row["Значим по Стьюденту (p < 0.05)"] = "[+] Да" if pfe_res.significant_terms[term] else "[-] Нет"
-            pfe_rows.append(row)
-        st.dataframe(pd.DataFrame(pfe_rows), width="stretch", hide_index=True)
-        if pfe_res.significant_terms is None:
-            st.caption(
-                "Коэффициенты рассчитаны по модели. Значимость (критерий Стьюдента) и однородность "
-                "дисперсий (критерий Кохрена) проверяются только по повторным измерениям серий С1, С2 и С6."
+        with c_pfe:
+            st.subheader("Полный факторный эксперимент ПФЭ 2³ (Таблица 2.6)")
+            pfe_res = run_pfe_2_3_experiment(
+                active_cfg,
+                tx_period_s=60.0,
+                evaluation_overrides={
+                    **radio_overrides,
+                    "mcu_config": mcu_choice,
+                    "cpu_freq_mhz": float(cpu_freq),
+                    "wait_mode": wait_mode,
+                    "battery_type": battery_type,
+                },
             )
-        else:
-            st.caption(
-                f"Критерий Кохрена $G_{{obs}} = {pfe_res.cochran_g_obs:.4f}$, "
-                f"$G_{{crit}} = {pfe_res.cochran_g_critical:.4f}$ "
-                f"(дисперсии однородны: **{'Да' if pfe_res.cochran_dispersions_uniform else 'Нет'}**). "
-                f"Порог Стьюдента $t_{{crit}} = {pfe_res.t_critical:.3f}$, $s_b = {pfe_res.coeff_std_error_sb:.5f}$."
-            )
+            pfe_rows = []
+            for term, val in pfe_res.coefficients.items():
+                row = {"Коэффициент": term, "Значение b_j": round(val, 4)}
+                if pfe_res.significant_terms is not None:
+                    row["Значим по Стьюденту (p < 0.05)"] = "[+] Да" if pfe_res.significant_terms[term] else "[-] Нет"
+                pfe_rows.append(row)
+            st.dataframe(pd.DataFrame(pfe_rows), width="stretch", hide_index=True)
+            if pfe_res.significant_terms is None:
+                st.caption(
+                    "Коэффициенты рассчитаны по модели. Значимость (критерий Стьюдента) и однородность "
+                    "дисперсий (критерий Кохрена) проверяются только по повторным измерениям серий С1, С2 и С6."
+                )
+            else:
+                st.caption(
+                    f"Критерий Кохрена $G_{{obs}} = {pfe_res.cochran_g_obs:.4f}$, "
+                    f"$G_{{crit}} = {pfe_res.cochran_g_critical:.4f}$ "
+                    f"(дисперсии однородны: **{'Да' if pfe_res.cochran_dispersions_uniform else 'Нет'}**). "
+                    f"Порог Стьюдента $t_{{crit}} = {pfe_res.t_critical:.3f}$, $s_b = {pfe_res.coeff_std_error_sb:.5f}$."
+                )

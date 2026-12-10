@@ -17,6 +17,14 @@
 !/assets/terminal.css
 !/assets/csv_viewer.html
 
+# Переносимый запуск Python: только скрипты, инструкция и конфиг путей.
+# Интерпретатор, архив библиотек и распакованные пакеты остаются в сборке.
+!/START.bat
+!/ИНСТРУКЦИЯ.txt
+!/runtime/
+!/runtime/prepare.py
+!/runtime/python312._pth
+
 # Параметры модели Python и стенда.
 !/config/
 !/config/apriori_params.yaml

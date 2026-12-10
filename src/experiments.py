@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Sequence
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from src.node import evaluate_node_energy_budget
 from src.csv_format import csv_table_bytes
@@ -366,6 +365,7 @@ def cochran_critical_value(n_runs: int, n_repeats: int, alpha: float = 0.05) -> 
     f = n_repeats - 1
     if f < 1 or n_runs < 2:
         raise ValueError("Для критерия Кохрена нужно не менее двух опытов и двух повторений в каждом.")
+    from scipy import stats
     f_crit = float(stats.f.ppf(1.0 - alpha / n_runs, f, (n_runs - 1) * f))
     return f_crit / (f_crit + n_runs - 1)
 
@@ -447,6 +447,7 @@ def process_pfe_2_3(i_avg_ma: Sequence[float] | np.ndarray, alpha: float = 0.05)
     s_y2 = float(np.mean(row_variances))
     s_y = math.sqrt(s_y2)
     s_b = math.sqrt(s_y2 / (n_runs * n_repeats))
+    from scipy import stats
     t_crit = float(stats.t.ppf(1.0 - alpha / 2.0, df=n_runs * (n_repeats - 1)))
 
     significant = {
