@@ -15,6 +15,7 @@ import pandas as pd
 import yaml
 
 from src.states import CLASS_A_ACTIVE_SEQUENCE, PowerCircuit
+from src.csv_format import csv_table_bytes
 from src.phy import calc_symbol_duration_ms, generate_table_2_4
 from src.node import evaluate_node_energy_budget
 from src.experiments import (
@@ -39,6 +40,33 @@ P2P_PLOT_LABELS = {
     "LoRaWAN + MCU": "LoRaWAN + МК", "E220 continuous RX": "E220: непрерывный RX",
     "Bridge processing above sleep": "Обработка контейнера",
 }
+
+
+MODEL_SHUNT_OHM = 0.234
+
+
+def model_scope_frame(durations_ms, currents_ma) -> pd.DataFrame:
+    """Участки постоянного тока, по две границы на фазу. Код АЦП для модели отсутствует."""
+    points = []
+    elapsed_ms = 0.0
+    for duration_ms, current_ma in zip(durations_ms, currents_ma, strict=True):
+        if duration_ms == 0:
+            continue
+        voltage_v = current_ma * MODEL_SHUNT_OHM / 1000
+        end_ms = elapsed_ms + duration_ms
+        for t in (elapsed_ms, end_ms):
+            points.append((len(points), t, None, voltage_v, t * 1000))
+        elapsed_ms = end_ms
+    return pd.DataFrame(points, columns=["sample", "time_ms", "code", "voltage_v", "time_rel_us"])
+
+
+def csv_bundle_bytes(tables: dict[str, pd.DataFrame]) -> bytes:
+    """Собрать CSV в архив без записи на диск."""
+    output = BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, table in tables.items():
+            archive.writestr(f"{name}.csv", csv_table_bytes(table))
+    return output.getvalue()
 
 
 def make_analysis_figure(
@@ -110,6 +138,8 @@ def export_p2p_report_bundle(config: dict, parameters: dict, comparison_configs:
     """Воспроизводимый отчёт P2P в памяти: параметры, исходный YAML, CSV, PNG/PDF."""
     result = evaluate_p2p_bridge(config, **parameters)
     tables = p2p_result_tables(result)
+    phases = tables["sensor_phases"]
+    scope = model_scope_frame(phases["duration_ms"], phases["equivalent_current_ma"])
     for section in ("cycle", "sleep", "hardware", "range", "factors"):
         tables.update(compute_p2p_analysis(config, parameters, section))
     comparison = []
@@ -130,7 +160,8 @@ def export_p2p_report_bundle(config: dict, parameters: dict, comparison_configs:
             if name in ("apriori", "calibrated"):
                 bundle.writestr(f"{name}_config.yaml", yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False))
         for name, frame in tables.items():
-            bundle.writestr(f"tables/{name}.csv", frame.to_csv(index=False).encode("utf-8-sig"))
+            bundle.writestr(f"tables/{name}.csv", csv_table_bytes(frame))
+        bundle.writestr("tables/model_sensor_scope.csv", csv_table_bytes(scope, decimal="."))
         bundle.writestr("README.txt", (
             "E220 P2P → прикладной мост → LoRaWAN. Аналитический расчёт, не измерение.\n"
             f"data_status: {config.get('data_status', 'unspecified')}. "
@@ -259,7 +290,7 @@ def export_full_report_bundle(
         "L_51_bytes_ms": round(t24[12][51] / t24[7][51], 1),
     })
     p_t24 = tables_dir / "table_2_4_toa_ms.csv"
-    pd.DataFrame(t24_rows).to_csv(p_t24, index=False, encoding="utf-8-sig")
+    p_t24.write_bytes(csv_table_bytes(pd.DataFrame(t24_rows)))
     generated_files.append(p_t24)
 
     # -----------------------------------------------------------------
@@ -267,7 +298,7 @@ def export_full_report_bundle(
     # -----------------------------------------------------------------
     res_cur = evaluate_for_report(active_cfg, **current_params)
     p_link = tables_dir / "current_link_budget.csv"
-    pd.DataFrame([{
+    link_df = pd.DataFrame([{
         "radio_module": res_cur.radio_module,
         "band_plan": res_cur.band_plan,
         "radio_supply_voltage_v": res_cur.radio_supply_voltage_v,
@@ -286,7 +317,8 @@ def export_full_report_bundle(
         "downlink_feasible": res_cur.downlink_feasible,
         "link_feasible": res_cur.link_feasible,
         "assumptions": " | ".join(res_cur.model_warnings),
-    }]).to_csv(p_link, index=False, encoding="utf-8-sig")
+    }])
+    p_link.write_bytes(csv_table_bytes(link_df))
     generated_files.append(p_link)
     state_rows = []
     for st_enum in CLASS_A_ACTIVE_SEQUENCE:
@@ -305,7 +337,7 @@ def export_full_report_bundle(
         })
     df_states = pd.DataFrame(state_rows)
     p_states = tables_dir / "current_cycle_states_profile.csv"
-    df_states.to_csv(p_states, index=False, encoding="utf-8-sig")
+    p_states.write_bytes(csv_table_bytes(df_states))
     generated_files.append(p_states)
 
     fig_prof, ax_prof = plt.subplots(figsize=(7.0, 4.2))
@@ -351,7 +383,7 @@ def export_full_report_bundle(
         })
     df_g1 = pd.DataFrame(g1_rows)
     p_g1 = tables_dir / "hypothesis_g1_sf_vs_energy.csv"
-    df_g1.to_csv(p_g1, index=False, encoding="utf-8-sig")
+    p_g1.write_bytes(csv_table_bytes(df_g1))
     generated_files.append(p_g1)
 
     fig_g1, ax_g1 = plt.subplots(figsize=(7.0, 4.2))
@@ -451,7 +483,7 @@ def export_full_report_bundle(
         })
     df_g4 = pd.DataFrame(g4_rows)
     p_g4 = tables_dir / "hypothesis_g4_adr_vs_distance.csv"
-    df_g4.to_csv(p_g4, index=False, encoding="utf-8-sig")
+    p_g4.write_bytes(csv_table_bytes(df_g4))
     generated_files.append(p_g4)
 
     fig_g4, (ax_g4_1, ax_g4_2) = plt.subplots(1, 2, figsize=(11.5, 4.2))
@@ -508,7 +540,7 @@ def export_full_report_bundle(
         {"Показатель": "Срок службы, лет", "Априорная": round(r_apr.battery.lifetime_years, 2), "Откалиброванная": round(r_cal.battery.lifetime_years, 2)},
     ])
     p_g6 = tables_dir / "hypothesis_g6_apriori_vs_calibrated.csv"
-    df_g6.to_csv(p_g6, index=False, encoding="utf-8-sig")
+    p_g6.write_bytes(csv_table_bytes(df_g6))
     generated_files.append(p_g6)
 
     # -----------------------------------------------------------------
@@ -543,7 +575,7 @@ def export_full_report_bundle(
         for k, v in pfe.coefficients.items()
     ])
     p_pfe = tables_dir / "table_2_6_pfe_2_3_regression.csv"
-    df_pfe.to_csv(p_pfe, index=False, encoding="utf-8-sig")
+    p_pfe.write_bytes(csv_table_bytes(df_pfe))
     generated_files.append(p_pfe)
 
     # Упаковка всех файлов в единый ZIP-архив

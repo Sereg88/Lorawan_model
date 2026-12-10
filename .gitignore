@@ -1,44 +1,44 @@
-# Python: caches, virtual environments, and build output
-__pycache__/
-*.py[cod]
-*$py.class
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-.coverage
-.coverage.*
-htmlcov/
-.venv/
-venv/
-env/
-/build/
-/dist/
-*.egg-info/
+# По умолчанию игнорируем всё. Ниже — белый список проекта.
+*
+!/.gitignore
+!/README.md
 
-# Local credentials and machine-specific settings
+# Модель Python: исходники, тесты, запуск и оформление.
+!/app.py
+!/requirements.txt
+!/run_app.bat
+!/src/
+!/src/*.py
+!/tests/
+!/tests/*.py
+!/.streamlit/
+!/.streamlit/config.toml
+!/assets/
+!/assets/terminal.css
+!/assets/csv_viewer.html
+
+# Параметры модели Python и стенда.
+!/config/
+!/config/apriori_params.yaml
+!/config/calibrated_params.yaml
+!/config/drf1278f_bench.yaml
+
+# Модель Go: архив с исходниками и конфигурацией, без готового EXE.
+!/LoRaWAN_Go_Windows_x64/
+!/LoRaWAN_Go_Windows_x64/sources.zip
+
+# Осциллограммы: исходные BIN и обработанные CSV на любой глубине.
+!/oscilograms/
+!/oscilograms/**/
+!/oscilograms/**/*.bin
+!/oscilograms/**/*.csv
+
+# Локальные секреты, окружения и временные файлы не добавляем.
 .env
 .env.*
-!.env.example
-/.streamlit/secrets.toml
-/.vscode/
-/.idea/
-
-# Generated experiment and report files
-/results/
-/report_bundle.zip
-/p2p_report_bundle.zip
-*.csv
-*.log
-.ipynb_checkpoints/
-
-# Local agent tooling and external skill checkout
-/.agents/
-/.claude/
-/.codex/
-/ai-design-skills/
-
-# Operating system and Office temporary files
-.DS_Store
-Thumbs.db
-Desktop.ini
+credentials.*
+secrets.*
+.venv/
+venv/
+__pycache__/
 ~$*

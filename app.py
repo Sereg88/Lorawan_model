@@ -24,6 +24,7 @@ from src.states import (
     resolve_band_plan,
 )
 from src.phy import generate_table_2_4
+from src.bench_drf1278f import build_bench_model_tables, build_g6_comparison
 from src.channel_adr import resolve_adr
 from src.channel_adr import calc_noise_floor_dbm
 from src.node import calc_sleep_breakeven_time_s, evaluate_node_energy_budget
@@ -32,7 +33,10 @@ from src.p2p import ENVELOPE_BYTES, encode_p2p_message, evaluate_p2p_bridge
 from src.experiments import (
     compute_p2p_analysis, compute_sensitivity_ranking, p2p_result_tables, run_pfe_2_3_experiment,
 )
-from src.report_export import export_p2p_report_bundle, make_analysis_figure
+from src.report_export import (
+    MODEL_SHUNT_OHM, csv_bundle_bytes, csv_table_bytes, export_p2p_report_bundle,
+    make_analysis_figure, model_scope_frame,
+)
 
 # Настройка страницы
 st.set_page_config(
@@ -49,12 +53,41 @@ CONFIG_PATHS = {
     "apriori": ROOT_DIR / "config" / "apriori_params.yaml",
     "calibrated": ROOT_DIR / "config" / "calibrated_params.yaml",
 }
+DRF1278F_BENCH_PATH = ROOT_DIR / "config" / "drf1278f_bench.yaml"
+
+
+@st.dialog("Просмотр CSV", width="large")
+def show_csv_viewer():
+    # В iframe загружается только проверенная копия из проекта. CSV читает браузер.
+    st.iframe(ROOT_DIR / "assets" / "csv_viewer.html", alt="Графики осциллограмм и таблицы CSV")
+
+
+def download_csv(label: str, table: pd.DataFrame, filename: str, *, decimal=","):
+    st.download_button(label, csv_table_bytes(table, decimal=decimal), file_name=filename,
+                       mime="text/csv", key=f"download_{filename}", on_click="ignore")
+
+
+def download_model_scope(durations_ms, currents_ma, voltage_v, filename):
+    download_csv("Скачать расчётную осциллограмму CSV",
+                 model_scope_frame(durations_ms, currents_ma), filename, decimal=".")
+    shunt = str(MODEL_SHUNT_OHM).replace(".", ",")
+    st.caption(f"Расчётное падение напряжения на шунте {shunt} Ом по току опорной шины "
+               f"{voltage_v:g} В. В файле по две точки на фазу. Время отсчитывается от начала первой фазы.")
+
+
+if st.button("Открыть просмотр CSV", key="open_csv_viewer"):
+    show_csv_viewer()
 
 
 @st.cache_data
 def get_configs(config_mtimes: tuple[float, ...]):
     # config_mtimes входит в ключ кэша: при правке YAML-файлов конфиги перечитываются
     return {name: load_config(path) for name, path in CONFIG_PATHS.items()}
+
+
+@st.cache_data(max_entries=4)
+def get_bench_csv_bundle(configs: dict, bench: dict):
+    return csv_bundle_bytes(build_bench_model_tables(configs, bench))
 
 
 @st.cache_data(max_entries=32)
@@ -125,7 +158,7 @@ st.sidebar.caption("INPUT / Измените параметры для пере�
 
 calibrated_is_placeholder = configs["calibrated"].get("data_status") == "placeholder"
 calibrated_label = (
-    "Откалиброванная (шаблон, до измерений)" if calibrated_is_placeholder else "Откалиброванная (стенд DXL-IoT)"
+    "Калибровочный профиль (шаблон)" if calibrated_is_placeholder else "Калиброванный профиль"
 )
 
 model_choice = st.sidebar.radio(
@@ -136,7 +169,7 @@ model_choice = st.sidebar.radio(
 active_cfg = configs[model_choice]
 if model_choice == "calibrated" and calibrated_is_placeholder:
     st.sidebar.warning(
-        "calibrated: шаблон до измерений С0–С8. Значения условные, это не результаты измерений."
+        "Профиль calibrated содержит условные параметры. Данные стенда доступны в сравнении Г6."
     )
 
 mcu_choice = st.sidebar.selectbox(
@@ -171,7 +204,7 @@ route = ("SENSOR --> E220 / P2P --> BRIDGE --> LoRaWAN"
 model_status = f"{model_choice} / шаблон" if model_choice == "calibrated" and calibrated_is_placeholder else model_choice
 st.html(f"""
 <section class="terminal-header" aria-label="Модель энергопотребления LoRaWAN">
-  <div class="terminal-kicker">DXL-IoT / АНАЛИТИЧЕСКАЯ МОДЕЛЬ</div>
+  <div class="terminal-kicker">АНАЛИТИЧЕСКАЯ МОДЕЛЬ</div>
   <h1><span class="terminal-prompt">&gt;</span> LoRaWAN / модель<span class="terminal-cursor">_</span></h1>
   <p class="terminal-description">Энергопотребление, радиоканал и автономность сенсорного узла.</p>
   <div class="terminal-route">{escape(route)}</div>
@@ -492,10 +525,11 @@ if radio_module == "EBYTE" and "EBYTE" in active_cfg.get("p2p_links", {}):
             f"Мост передаёт контейнер в FRMPayload на FPort {p2p_result.forward_fport}. "
             "Сессия, DevEUI и ключи LoRaWAN принадлежат мосту."
         )
-    st.download_button("Скачать расчёт маршрута CSV", p2p_tables["summary"].to_csv(index=False).encode("utf-8-sig"),
-                       file_name="p2p_lorawan_bridge.csv", mime="text/csv")
-    st.download_button("Скачать профиль сенсора CSV", phase_df.to_csv(index=False).encode("utf-8-sig"),
-                       file_name="p2p_sensor_phases.csv", mime="text/csv")
+    download_csv("Скачать расчёт маршрута CSV", p2p_tables["summary"], "p2p_lorawan_bridge.csv")
+    download_csv("Скачать профиль сенсора CSV", phase_df, "p2p_sensor_phases.csv")
+    phases = p2p_tables["sensor_phases"]
+    download_model_scope(phases["duration_ms"], phases["equivalent_current_ma"],
+                         p2p_result.reference_voltage_v, "p2p_model_scope.csv")
     if st.button("Подготовить полный отчёт P2P", help="Все разделы анализа, исходные параметры, CSV и графики PNG/PDF."):
         with st.spinner("Готовлю таблицы и графики отчёта…"):
             report_bytes = get_p2p_report(active_cfg, p2p_parameters, configs)
@@ -595,9 +629,8 @@ battery_type = st.sidebar.selectbox(
     }[x],
 )
 
-# Расчёт текущей точки
-res = evaluate_node_energy_budget(
-    active_cfg,
+# Параметры текущей точки также используются при построении серий для графиков и CSV.
+node_parameters = dict(
     sf=sf_input,
     adr_enabled=adr_enabled,
     distance_km=distance_km,
@@ -613,6 +646,11 @@ res = evaluate_node_energy_budget(
     tx_period_s=float(tx_period_min) * 60.0,
     **radio_overrides,
 )
+res = evaluate_node_energy_budget(active_cfg, **node_parameters)
+
+
+def evaluate_scenario(**overrides):
+    return evaluate_node_energy_budget(active_cfg, **(node_parameters | overrides))
 
 # =====================================================================
 # ГЛАВНЫЙ ЭКРАН: СВОДНЫЕ КАРТОЧКИ МЕТРИК
@@ -642,6 +680,21 @@ with st.container(key="terminal_metrics"):
     c4.metric("Суточный бюджет E_сут", f"{res.e_day_total_j:.2f} Дж/сут", f"Сон: {res.share_sleep_pct:.1f}%", delta_color="off", delta_arrow="off")
     c5.metric("Ток сна (суммарный)", f"{res.i_sleep_total_ua:.1f} мкА", f"Ожидание RX: {res.share_wait_windows_pct:.1f}%", delta_color="off", delta_arrow="off")
 
+download_csv("Скачать текущий расчёт CSV", pd.DataFrame([{
+    "model": model_choice,
+    **node_parameters,
+    "actual_sf": res.sf,
+    "tx_power_dbm": res.tx_power_dbm,
+    "reference_voltage_v": res.profile.voltage_v,
+    "radio_voltage_v": res.radio_supply_voltage_v,
+    "transaction_charge_mc": res.q_tx_rx_total_mc,
+    "transaction_energy_mj": res.e_tx_rx_cycle_mj,
+    "cycle_energy_mj": res.e_cycle_total_mj,
+    "mean_current_ma": res.i_avg_total_ma,
+    "sleep_current_ua": res.i_sleep_total_ua,
+    "lifetime_years": res.battery.lifetime_years,
+}]), "lorawan_current.csv")
+
 st.markdown("---")
 
 # =====================================================================
@@ -669,15 +722,19 @@ with tabs[0]:
             m_mcu = res.profile.states[st_enum][PowerCircuit.MCU_BOARD]
             state_rows.append({
                 "Состояние": st_enum.value,
-                "Длительность, мс": round(m_rad.duration_ms, 2),
-                "I радио, мА": round(m_rad.current_ma, 3),
-                "I платы МК, мА": round(m_mcu.current_ma, 3),
-                "E радио, мДж": round(m_rad.energy_mj, 3),
-                "E платы МК, мДж": round(m_mcu.energy_mj, 3),
-                "E сумм, мДж": round(m_rad.energy_mj + m_mcu.energy_mj, 3),
+                "Длительность, мс": m_rad.duration_ms,
+                "I радио, мА": m_rad.current_ma,
+                "I платы МК, мА": m_mcu.current_ma,
+                "E радио, мДж": m_rad.energy_mj,
+                "E платы МК, мДж": m_mcu.energy_mj,
+                "E сумм, мДж": m_rad.energy_mj + m_mcu.energy_mj,
             })
         df_states = pd.DataFrame(state_rows)
-        st.dataframe(df_states, width="stretch", hide_index=True)
+        st.dataframe(df_states.round(3), width="stretch", hide_index=True)
+        download_csv("Скачать профиль CSV", df_states, "lorawan_phases.csv")
+        current_ma = df_states["I платы МК, мА"] + df_states["I радио, мА"] * res.radio_charge_scale
+        download_model_scope(df_states["Длительность, мс"], current_ma,
+                             res.profile.voltage_v, "lorawan_model_scope.csv")
 
         fig1, ax1 = plt.subplots(figsize=(6.5, 3.8))
         x_idx = np.arange(len(df_states))
@@ -702,20 +759,15 @@ with tabs[0]:
         sfs = [7, 8, 9, 10, 11, 12]
         toa_list, e_tx_rx_list, rx2_share_list = [], [], []
         for s in sfs:
-            r_s = evaluate_node_energy_budget(
-                active_cfg,
-                sf=s,
-                adr_enabled=False,
-                payload_bytes=payload_bytes,
-                mcu_config=mcu_choice,
-                cpu_freq_mhz=float(cpu_freq),
-                wait_mode=wait_mode,
-                **radio_overrides,
-            )
+            r_s = evaluate_scenario(sf=s, adr_enabled=False)
             toa_list.append(r_s.profile.states[CLASS_A_ACTIVE_SEQUENCE[1]][PowerCircuit.RADIO].duration_ms)
             e_tx_rx_list.append(r_s.e_tx_rx_cycle_mj)
             rx2_share_list.append(r_s.share_rx2_in_tx_rx_pct)
 
+        download_csv("Скачать серию Г1 CSV", pd.DataFrame({
+            "sf": sfs, "payload_bytes": payload_bytes, "toa_ms": toa_list,
+            "transaction_energy_mj": e_tx_rx_list, "rx2_share_transaction_pct": rx2_share_list,
+        }), "g1_sf.csv")
         toa_ratio = toa_list[-1] / toa_list[0]
         e_ratio = e_tx_rx_list[-1] / e_tx_rx_list[0]
         st.info(
@@ -748,26 +800,28 @@ with tabs[1]:
         st.subheader("Гипотеза Г2: Срок службы от периода передачи T_tx")
         periods_min = np.logspace(0, np.log10(1440), 25)
         curves = {}
+        g2_rows = []
         for label, kw in [
             ("SF7 + Глубокий сон", {"sf": 7, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
             ("SF12 + Глубокий сон", {"sf": 12, "sleep_mode": "deep_sleep" if mcu_choice == "K1_ESP32" else "power_down"}),
             ("SF7 + Неглубокий сон (Light/Idle)", {"sf": 7, "sleep_mode": "light_sleep" if mcu_choice == "K1_ESP32" else "idle"}),
         ]:
-            curves[label] = [
-                evaluate_node_energy_budget(
-                    active_cfg,
-                    adr_enabled=False,
-                    payload_bytes=payload_bytes,
-                    mcu_config=mcu_choice,
-                    cpu_freq_mhz=float(cpu_freq),
-                    battery_type=battery_type,
+            results = [
+                evaluate_scenario(
+                    adr_enabled=False, device_class="A",
                     tx_period_s=float(p_m) * 60.0,
-                    **radio_overrides,
                     **kw,
-                ).battery.lifetime_years
+                )
                 for p_m in periods_min
             ]
+            curves[label] = [result.battery.lifetime_years for result in results]
+            g2_rows.extend({
+                "sf": result.sf, "sleep_mode": result.sleep_mode, "period_s": result.tx_period_s,
+                "mean_current_ma": result.i_avg_total_ma, "sleep_share_pct": result.share_sleep_pct,
+                "lifetime_years": result.battery.lifetime_years,
+            } for result in results)
 
+        download_csv("Скачать серию Г2 CSV", pd.DataFrame(g2_rows), "g2_sleep_period.csv")
         fig_g2, ax_g2 = plt.subplots(figsize=(6.2, 4.2))
         for label, vals in curves.items():
             ax_g2.plot(periods_min, vals, linewidth=2, label=label)
@@ -793,65 +847,58 @@ with tabs[1]:
         )
 
     with c_g6:
-        st.subheader("Гипотеза Г6: Априорная vs Откалиброванная модель")
-        r_apr = evaluate_node_energy_budget(
-            configs["apriori"],
-            sf=sf_input,
-            payload_bytes=payload_bytes,
-            mcu_config=mcu_choice,
-            cpu_freq_mhz=float(cpu_freq),
-            sleep_mode=sleep_mode,
-            wait_mode=wait_mode,
-            tx_period_s=float(tx_period_min) * 60.0,
-            battery_type=battery_type,
-            **radio_overrides,
-        )
-        r_cal = evaluate_node_energy_budget(
-            configs["calibrated"],
-            sf=sf_input,
-            payload_bytes=payload_bytes,
-            mcu_config=mcu_choice,
-            cpu_freq_mhz=float(cpu_freq),
-            sleep_mode=sleep_mode,
-            wait_mode=wait_mode,
-            tx_period_s=float(tx_period_min) * 60.0,
-            battery_type=battery_type,
-            **radio_overrides,
-        )
+        st.subheader("Г6. Профили модели при текущих настройках")
+        r_apr = evaluate_node_energy_budget(configs["apriori"], **node_parameters)
+        r_cal = evaluate_node_energy_budget(configs["calibrated"], **node_parameters)
 
         comp_df = pd.DataFrame([
-            {
-                "Показатель": "Ток сна узла, мкА",
-                "Априорная (даташит)": round(r_apr.i_sleep_total_ua, 2),
-                "Откалиброванная (макет)": round(r_cal.i_sleep_total_ua, 2),
-            },
-            {
-                "Показатель": "Энергия транзакции E_ц, мДж",
-                "Априорная (даташит)": round(r_apr.e_tx_rx_cycle_mj, 2),
-                "Откалиброванная (макет)": round(r_cal.e_tx_rx_cycle_mj, 2),
-            },
-            {
-                "Показатель": "Средний ток I_avg, мкА",
-                "Априорная (даташит)": round(r_apr.i_avg_total_ma * 1000.0, 2),
-                "Откалиброванная (макет)": round(r_cal.i_avg_total_ma * 1000.0, 2),
-            },
-            {
-                "Показатель": "Срок службы, лет",
-                "Априорная (даташит)": round(r_apr.battery.lifetime_years, 2),
-                "Откалиброванная (макет)": round(r_cal.battery.lifetime_years, 2),
-            },
-        ])
-        st.dataframe(comp_df, width="stretch", hide_index=True)
+            ["Ток сна узла, мкА", r_apr.i_sleep_total_ua, r_cal.i_sleep_total_ua],
+            ["Энергия транзакции, мДж", r_apr.e_tx_rx_cycle_mj, r_cal.e_tx_rx_cycle_mj],
+            ["Средний ток, мкА", r_apr.i_avg_total_ma * 1000, r_cal.i_avg_total_ma * 1000],
+            ["Срок службы, лет", r_apr.battery.lifetime_years, r_cal.battery.lifetime_years],
+        ], columns=["Показатель", "Априорная", calibrated_label])
+        st.dataframe(comp_df.round(3), width="stretch", hide_index=True)
+        download_csv("Скачать сравнение профилей CSV", comp_df, "g6_model_profiles.csv")
 
         fig_g6, ax_g6 = plt.subplots(figsize=(6.2, 3.5))
-        categories = ["Априорная\n(только чипы)", "Откалиброванная\n(с током платы DXL-IoT)"]
+        categories = ["Априорная", "Calibrated\n(шаблон)" if calibrated_is_placeholder else "Calibrated"]
         values_years = [r_apr.battery.lifetime_years, r_cal.battery.lifetime_years]
         bars = ax_g6.bar(categories, values_years, color=["#2ca02c", "#d62728"], width=0.45)
         ax_g6.set_ylabel("Расчётный срок службы, лет")
-        ax_g6.set_title(f"Завышение срока службы априорной моделью (T_tx = {tx_period_min} мин)")
+        ax_g6.set_title(f"Срок службы по двум профилям (период {tx_period_min} мин)")
         ax_g6.bar_label(bars, fmt="%.2f лет")
         ax_g6.grid(axis="y", linestyle="--", alpha=0.5)
         show_terminal_plot(fig_g6)
+
+    st.subheader("Г6. Сравнение со стендом DRF1278F")
+    bench = load_config(DRF1278F_BENCH_PATH)
+    bench_period_s = st.selectbox("Период для сравнения со стендом", bench["periods_s"],
+                                  format_func=lambda seconds: f"{seconds // 60} мин", key="g6_bench_period")
+    st.caption(
+        "Прогоны 11–14: ESP32 DevKit V1, 80 МГц, DRF1278F, +7 дБм, 12 байт. "
+        "Настройки сравнения заданы протоколом стенда."
+    )
+    bench_df = build_g6_comparison(configs, bench, bench_period_s)
+    bench_columns = {
+        "run": "Прогон", "sf": "SF", "sleep_mode": "Межпакетный сон",
+        "sleep_vin_ma": "Замер HOLD на VIN, мА",
+        "window_charge_vin_mc": "Заряд активного окна VIN, мКл",
+        "avg_apriori_ma": "I ср. apriori, мА", "avg_calibrated_ma": "I ср. calibrated, мА",
+        "reconstructed_avg_vin_ma": "I ср. VIN, реконструкция, мА",
+    }
+    st.dataframe(bench_df[list(bench_columns)].rename(columns=bench_columns).round(4),
+                 width="stretch", hide_index=True)
+    download_csv("Скачать сравнение со стендом CSV", bench_df, f"g6_drf1278f_{bench_period_s}s.csv")
+    st.download_button(
+        "Скачать стендовые серии Г1–Г6 ZIP", get_bench_csv_bundle(configs, bench),
+        file_name="drf1278f_g1_g6_csv.zip", mime="application/zip", on_click="ignore",
+        help="Шесть CSV по фиксированным настройкам стенда. Г4 содержит профили A01–A03.",
+    )
+    st.caption(
+        "HOLD и заряд окна измерены на входе VIN. Средний ток VIN восстановлен из этих замеров, "
+        "в том числе для периода 3 минуты. Токи модели приведены к её опорной шине. "
+        "Проверка порога погрешности 10 % требует независимой записи полного цикла на той же границе питания."
+    )
 
 # ---------------------------------------------------------------------
 # ВКЛАДКА 3: ПОВЕДЕНИЕ В ОЖИДАНИИ (Г5) И КЛАСС B (Г3)
@@ -862,28 +909,19 @@ with tabs[2]:
     with c_g5:
         st.subheader("Гипотеза Г5: Частота МК vs Режим в паузах WAIT_RX1/RX2")
         freqs = [80, 160, 240] if mcu_choice == "K1_ESP32" else [2, 4, 8]
-        e_light = [
-            evaluate_node_energy_budget(
-                active_cfg,
-                mcu_config=mcu_choice,
-                cpu_freq_mhz=f,
-                wait_mode="light_sleep",
-                sf=sf_input,
-                **radio_overrides,
-            ).e_tx_rx_cycle_mj
-            for f in freqs
-        ]
-        e_active = [
-            evaluate_node_energy_budget(
-                active_cfg,
-                mcu_config=mcu_choice,
-                cpu_freq_mhz=f,
-                wait_mode="active",
-                sf=sf_input,
-                **radio_overrides,
-            ).e_tx_rx_cycle_mj
-            for f in freqs
-        ]
+        g5_results = {
+            mode: [evaluate_scenario(cpu_freq_mhz=f, wait_mode=mode) for f in freqs]
+            for mode in ("light_sleep", "active")
+        }
+        e_light = [r.e_tx_rx_cycle_mj for r in g5_results["light_sleep"]]
+        e_active = [r.e_tx_rx_cycle_mj for r in g5_results["active"]]
+        download_csv("Скачать серию Г5 CSV", pd.DataFrame([
+            {
+                "sf": r.sf, "cpu_mhz": r.cpu_freq_mhz, "wait_mode": mode,
+                "transaction_energy_mj": r.e_tx_rx_cycle_mj, "transaction_charge_mc": r.q_tx_rx_total_mc,
+            }
+            for mode, results in g5_results.items() for r in results
+        ]), "g5_wait_modes.csv")
 
         fig_g5, ax_g5 = plt.subplots(figsize=(6.0, 4.0))
         x_f = np.arange(len(freqs))
@@ -902,18 +940,18 @@ with tabs[2]:
         st.subheader("Гипотеза Г3: Надбавка среднего тока в Классе B")
         modes_b = [("Класс A", "A", None), ("Класс B (k=7, 128 с)", "B", 7), ("Класс B (k=4, 16 с)", "B", 4), ("Класс B (k=1, 2 с)", "B", 1)]
         i_base_list, i_addon_list = [], []
+        g3_rows = []
         for _, cl, k_item in modes_b:
-            r_b = evaluate_node_energy_budget(
-                active_cfg,
-                sf=sf_input,
-                device_class=cl,
-                ping_periodicity_k=k_item,
-                tx_period_s=float(tx_period_min) * 60.0,
-                **radio_overrides,
-            )
+            r_b = evaluate_scenario(device_class=cl, ping_periodicity_k=k_item)
             i_base_list.append(r_b.i_avg_class_a_ma * 1000.0)
             i_addon_list.append(r_b.delta_i_class_b_ma * 1000.0)
+            g3_rows.append({
+                "class": cl, "k": k_item, "sf": r_b.sf, "period_s": r_b.tx_period_s,
+                "class_a_current_ma": r_b.i_avg_class_a_ma, "class_b_addon_ma": r_b.delta_i_class_b_ma,
+                "mean_current_ma": r_b.i_avg_total_ma, "addon_share_pct": r_b.share_class_b_pct,
+            })
 
+        download_csv("Скачать серию Г3 CSV", pd.DataFrame(g3_rows).astype({"k": "Int64"}), "g3_class_b.csv")
         fig_g3, ax_g3 = plt.subplots(figsize=(6.0, 4.0))
         labels_b = [m[0] for m in modes_b]
         ax_g3.bar(labels_b, i_base_list, label="Базовый расход Класса A, мкА", color="#2ca02c")
@@ -944,29 +982,23 @@ with tabs[3]:
         )
     st.subheader("Гипотеза Г4: Зависимость выбранного SF и энергии транзакции от расстояния (ADR вкл. vs SF12 фикс.)")
     dists = active_cfg["experiment_grid"]["factors"]["distance_km_levels"]
-    sf_adr_list, e_adr_list, e_fixed_list, snr_list = [], [], [], []
+    sf_adr_list, e_adr_list, e_fixed_list, g4_rows = [], [], [], []
 
     for d in dists:
-        r_on = evaluate_node_energy_budget(
-            active_cfg,
-            adr_enabled=True,
-            distance_km=d,
-            payload_bytes=payload_bytes,
-            **radio_overrides,
-        )
-        r_off = evaluate_node_energy_budget(
-            active_cfg,
-            adr_enabled=False,
-            sf=12,
-            distance_km=d,
-            payload_bytes=payload_bytes,
-            **radio_overrides,
-        )
+        r_on = evaluate_scenario(adr_enabled=True, distance_km=d)
+        r_off = evaluate_scenario(adr_enabled=False, sf=12, distance_km=d)
         sf_adr_list.append(r_on.sf)
         e_adr_list.append(r_on.e_tx_rx_cycle_mj)
         e_fixed_list.append(r_off.e_tx_rx_cycle_mj)
-        snr_list.append(r_on.adr_info.snr_db)
+        g4_rows.append({
+            "distance_km": d, "sf_adr": r_on.sf, "sf_fixed": r_off.sf,
+            "tx_power_adr_dbm": r_on.tx_power_dbm, "tx_power_fixed_dbm": r_off.tx_power_dbm,
+            "energy_adr_mj": r_on.e_tx_rx_cycle_mj, "energy_fixed_mj": r_off.e_tx_rx_cycle_mj,
+            "snr_adr_db": r_on.adr_info.snr_db,
+            "link_adr_feasible": r_on.link_feasible, "link_fixed_feasible": r_off.link_feasible,
+        })
 
+    download_csv("Скачать расчёт Г4 CSV", pd.DataFrame(g4_rows), "g4_adr_distance.csv")
     c_adr1, c_adr2 = st.columns(2)
     with c_adr1:
         fig_adr1, ax_adr1 = plt.subplots(figsize=(6.0, 3.8))

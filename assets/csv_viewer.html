@@ -1,0 +1,734 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>CSV Scope — просмотр осциллограмм</title>
+<style>
+  :root { --bg:#0a1016; --panel:#121b24; --line:#22313f; --text:#c9d6e3; --muted:#7d93a8;
+          --acc:#3ee6a8; --vc:#ffb547; --hc:#ff6b9a; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:16px; background:var(--bg); color:var(--text);
+         font-family: "Segoe UI", Arial, sans-serif; }
+  header { display:flex; align-items:baseline; gap:12px; margin-bottom:12px; }
+  h1 { margin:0; font-size:22px; letter-spacing:.5px; color:var(--acc); }
+  .sub { color:var(--muted); font-size:13px; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:10px;
+           padding:10px 12px; margin-bottom:10px; }
+  .controls { display:flex; flex-wrap:wrap; gap:14px; align-items:center; }
+  .controls label { font-size:14px; display:flex; align-items:center; gap:6px; }
+  select, button, input[type="number"] {
+    background:#0d151d; color:var(--text); border:1px solid var(--line);
+    border-radius:6px; padding:4px 8px; font-size:13px;
+  }
+  input[type="number"] { width:68px; font-family: Consolas, monospace; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  .file { position:relative; overflow:hidden; }
+  .file input { position:absolute; inset:0; opacity:0; cursor:pointer; }
+  .file span { background:var(--acc); color:#06210f; padding:6px 12px; border-radius:6px;
+               font-weight:600; display:inline-block; }
+  /* список каналов */
+  .chan { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; padding:5px 6px; border-radius:6px; }
+  .chan + .chan { border-top:1px solid var(--line); }
+  .chan.active { background:rgba(62,230,168,.07); }
+  .chan label.act { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  .sw { width:14px; height:14px; border-radius:3px; display:inline-block; box-shadow:0 0 6px currentColor; }
+  .chan b { min-width:130px; max-width:200px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .chan .del { padding:2px 8px; color:#ff6b9a; }
+  .chan .grp { display:inline-flex; align-items:center; gap:4px; color:var(--muted); }
+  .readouts { display:grid; grid-template-columns: repeat(auto-fit, minmax(150px,1fr)); gap:8px; }
+  .card { background:#0d151d; border:1px solid var(--line); border-radius:8px; padding:6px 10px; }
+  .card b { display:block; font-size:11px; color:var(--muted); font-weight:600; letter-spacing:.6px; }
+  .card span { font-family: Consolas, monospace; font-size:15px; }
+  .card.v b { color:var(--vc); } .card.h b { color:var(--hc); }
+  #tables summary { cursor:pointer; padding:8px 0; }
+  .table-scroll { overflow:auto; max-height:320px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:4px 8px; text-align:left; border-bottom:1px solid var(--line); }
+  th { position:sticky; top:0; background:var(--panel); }
+  /* корпус осциллографа */
+  .scope { width:min(920px, 100%); margin:0 auto 10px; padding:22px 26px 14px;
+           background: linear-gradient(160deg, #3a3f46 0%, #24282e 45%, #1a1d22 100%);
+           border-radius:18px; border:2px solid #0b0d10;
+           box-shadow: inset 0 2px 3px rgba(255,255,255,.08), 0 10px 30px rgba(0,0,0,.6); }
+  .bezel { padding:10px; background:#111418; border-radius:10px; border:1px solid #000;
+           box-shadow: inset 0 0 12px #000; }
+  .screen { border-radius:4px; overflow:hidden; box-shadow: 0 0 0 1px #2a3440, inset 0 0 18px rgba(0,0,0,.7); }
+  canvas { width:100%; height:auto; display:block; }
+  .scope-foot { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:6px;
+                margin-top:10px; padding:0 6px; color:#9aa5b1; font-size:12px; letter-spacing:1px; }
+  .scope-foot b { color:var(--acc); font-weight:600; letter-spacing:2px; }
+  .legend { display:flex; flex-wrap:wrap; gap:12px; letter-spacing:.3px; }
+  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .led { width:9px; height:9px; border-radius:50%; background:#3ee6a8; box-shadow:0 0 8px #3ee6a8; display:inline-block; margin-right:4px; }
+  #status { font-size:13px; color:var(--muted); font-family: Consolas, monospace; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CSV Scope</h1><span class="sub">независимые развёртки каналов и курсорные измерения</span>
+</header>
+
+<section class="panel controls">
+  <label class="file"><input type="file" id="file" accept=".csv,.txt" multiple><span>Добавить CSV…</span></label>
+  <label><input type="checkbox" id="mV" checked> курсоры X (вертикальные)</label>
+  <label><input type="checkbox" id="mH" checked> курсоры Y (горизонтальные)</label>
+  <button id="reset">Авто / Сброс вида</button>
+  <button id="clear">Очистить файлы</button>
+</section>
+
+<section class="panel" id="tables" hidden aria-label="Таблицы CSV"></section>
+<section class="panel" id="channels"></section>
+
+<section class="panel readouts" id="readouts"></section>
+
+<div class="scope">
+  <div class="bezel"><div class="screen">
+    <canvas id="cv" width="1100" height="540"></canvas>
+  </div></div>
+  <div class="scope-foot">
+    <span class="legend"><span><i class="led"></i><b>CSV SCOPE</b></span><span id="legend"></span></span>
+    <span id="footInfo">ADS-2061M · без данных</span>
+  </div>
+</div>
+<div class="panel" id="status">Откройте один или несколько CSV: у каждого канала своя развёртка В/дел и смещение. Колесо — масштаб по X, Shift+колесо — В/дел активного канала, перетаскивание фона — сдвиг по X и смещение активного канала по Y.</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d');
+const statusEl = document.getElementById('status');
+const M = { l: 108, r: 28, t: 46, b: 62 };
+const DIVS_Y = 8; // от -4 до +4 делений
+const C = { bg:'#0b1118', plot:'#0e1820', grid:'#1b2a38', zero:'#4a6582', frame:'#3a5672', text:'#8fa6bd' };
+const PALETTE = ['#3ee6a8','#ffb547','#ff6b9a','#5ab4ff','#c084fc','#f4e04d','#ff7b54','#7dffff','#a3e635','#f472b6'];
+
+// Стандартный ряд В/дел (1-2-5)
+const VDIV_STEPS = [
+  1e-4, 2e-4, 5e-4,
+  1e-3, 2e-3, 5e-3,
+  1e-2, 2e-2, 5e-2,
+  0.1, 0.2, 0.5,
+  1, 2, 5,
+  10, 20, 50,
+  100, 200, 500
+];
+
+// series: [{ name, header, rows, xi, yi, color, pts, vDiv, offset }]
+let series = [], colorIdx = 0, activeIdx = 0;
+let viewX = null, fullX = null;
+// Курсоры: x1, x2 в единицах оси X; d1, d2 в делениях экрана (-4..+4)
+let cur = { x1:0, x2:0, d1:-1.5, d2:1.5 };
+let drag = null, hoverX = null;
+
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+// ---------- форматирование ----------
+function fmt(v) {
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) return v.toExponential(3);
+  return String(+v.toPrecision(5));
+}
+function fmtVolt(v) {
+  if (!isFinite(v)) return '—';
+  if (v === 0) return '0 В';
+  const a = Math.abs(v);
+  if (a < 1e-3) return +(v * 1e6).toPrecision(4) + ' мкВ';
+  if (a < 1)    return +(v * 1e3).toPrecision(4) + ' мВ';
+  return +v.toPrecision(4) + ' В';
+}
+function fmtVDiv(v) {
+  if (v < 1e-3) return (v * 1e6) + ' мкВ';
+  if (v < 1)    return (v * 1e3) + ' мВ';
+  return v + ' В';
+}
+function niceStep(span, n) {
+  const raw = span / n, p = Math.pow(10, Math.floor(Math.log10(raw))), m = raw / p;
+  return (m < 2 ? 1 : m < 5 ? 2 : 5) * p;
+}
+
+// ---------- разбор CSV ----------
+function readTable(text) {
+  // У ADS заголовок каналов может быть последней строкой комментариев.
+  let body = text.replace(/^\uFEFF/, '').trimStart();
+  const preamble = /^(?:[ \t]*#[^\n]*\n)+/.exec(body);
+  if (preamble) {
+    const last = preamble[0].trimEnd().split('\n').pop().replace(/^\s*#\s*/, '');
+    body = body.slice(preamble[0].length);
+    if (/^(?:sample|index|time(?:_\w+)?)[;,\t]/i.test(last)) body = last + '\n' + body;
+  }
+  const directive = /^sep=([,;\t])\r?\n/i.exec(body);
+  const csv = directive ? body.slice(directive[0].length) : body;
+  const header = csv.split(/\r?\n/, 1)[0].replace(/"(?:[^"]|"")*"/g, '');
+  const separator = directive ? directive[1] : header.includes('\t') ? '\t' : header.includes(';') ? ';' : ',';
+  const rows = [];
+  let row = [], field = '', quoted = false;
+  for (let i = 0; i <= csv.length; i++) {
+    const c = csv[i];
+    if (c === '"') {
+      if (quoted && csv[i + 1] === '"') { field += '"'; i++; }
+      else if (quoted || field === '') quoted = !quoted;
+      else field += c;
+    } else if (c === undefined || (!quoted && (c === '\r' || c === '\n' || c === separator))) {
+      row.push(field);
+      field = '';
+      if (c === separator) continue;
+      if (c === '\r' && csv[i + 1] === '\n') i++;
+      if (row.some(value => value.trim())) rows.push(row);
+      row = [];
+    } else {
+      field += c;
+    }
+  }
+  return rows;
+}
+
+function numeric(value) {
+  const text = (value ?? '').trim().replace(',', '.');
+  return text === '' ? NaN : Number(text);
+}
+
+function scopeChannels(rows, name) {
+  const header = rows[0].map(value => value.trim());
+  const xi = header.findIndex(h => /^time_ms$/i.test(h));
+  const otherX = header.findIndex(h => /^(?:time_rel_us|time(?:_\w+)?|index|sample|отсчёт)$/i.test(h));
+  if (xi < 0 && otherX < 0) return [];
+  const yColumns = header.map((h, i) => /^(?:volts?|voltage(?:_v)?|value(?:_v)?|v|ch\d+.*_m?v)$/i.test(h) ? i : -1).filter(i => i >= 0);
+  const data = rows.slice(1);
+  return yColumns.map(yi => ({
+    name: yColumns.length > 1 ? name + ' · ' + header[yi] : name,
+    header, rows: data, xi: xi >= 0 ? xi : otherX, yi, yColumns,
+    color: PALETTE[colorIdx++ % PALETTE.length], pts: [], vDiv: 1, offset: 0,
+  }));
+}
+
+function addTablePlot(details, rows) {
+  const [header, ...data] = rows;
+  if (data.length < 2) return;
+  const indices = header.map((_, i) => i);
+  const numericCols = indices.filter(i => data.some(row => Number.isFinite(numeric(row[i])))
+    && data.every(row => !row[i]?.trim() || Number.isFinite(numeric(row[i]))));
+  if (!numericCols.length) return;
+  const controls = document.createElement('div');
+  controls.className = 'controls';
+  function selectAxis(axis, columns, selected) {
+    const label = document.createElement('label');
+    label.textContent = axis;
+    const select = document.createElement('select');
+    for (const i of columns) select.add(new Option(i < 0 ? 'Номер строки' : header[i], i));
+    select.value = String(selected);
+    label.append(select); controls.append(label);
+    return select;
+  }
+  const varying = indices.find(i => data.some(row => row[i] !== data[0][i]));
+  const x = selectAxis('X', [-1, ...indices], varying ?? -1);
+  const y = selectAxis('Y', numericCols, numericCols.find(i => i !== varying) ?? numericCols[0]);
+  const plot = document.createElement('canvas');
+  plot.width = 900; plot.height = 220;
+  plot.setAttribute('aria-label', 'График выбранных столбцов CSV');
+  function drawPlot() {
+    const g = plot.getContext('2d'), xi = +x.value, yi = +y.value;
+    const categorical = xi >= 0 && !numericCols.includes(xi);
+    const categories = new Map(), points = [];
+    let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity;
+    data.forEach((row, i) => {
+      const v = numeric(row[yi]);
+      if (!Number.isFinite(v) || (xi >= 0 && !row[xi]?.trim())) return;
+      if (categorical && !categories.has(row[xi])) categories.set(row[xi], categories.size);
+      const u = xi < 0 ? i + 1 : categorical ? categories.get(row[xi]) : numeric(row[xi]);
+      if (!Number.isFinite(u)) return;
+      points.push([u, v]);
+      left = Math.min(left, u); right = Math.max(right, u);
+      low = Math.min(low, v); high = Math.max(high, v);
+    });
+    g.clearRect(0, 0, plot.width, plot.height);
+    if (!points.length) { g.fillStyle = C.text; g.fillText('Нет числовых пар', 80, 40); return; }
+    const px = v => left === right ? 470 : 80 + 780 * (v-left)/(right-left);
+    const py = v => low === high ? 94 : 166 - 144 * (v-low)/(high-low);
+    g.font = '13px sans-serif'; g.textAlign = 'right';
+    for (let j = 0; j <= (low === high ? 0 : 4); j++) {
+      const v = low + (high-low)*j/4;
+      g.strokeStyle = C.grid; g.beginPath(); g.moveTo(80,py(v)); g.lineTo(860,py(v)); g.stroke();
+      g.fillStyle = C.text; g.fillText(fmt(v), 73, py(v)+4);
+    }
+    const labels = [...categories.keys()];
+    const n = left === right ? 0 : categorical ? Math.min(5, labels.length-1) : 5;
+    g.textAlign = 'center';
+    for (let j=0; j<=n; j++) {
+      let v = left + (right-left)*j/(n || 1);
+      if (categorical) v = Math.round(v);
+      g.fillText(categorical ? labels[v] : fmt(v), px(v), 190, 110);
+    }
+    g.fillStyle = PALETTE[0];
+    for (const [u,v] of points) { g.beginPath(); g.arc(px(u),py(v),3,0,Math.PI*2); g.fill(); }
+  }
+  x.onchange = y.onchange = drawPlot;
+  details.append(controls, plot);
+  drawPlot();
+}
+
+function showTable(rows, name) {
+  const count = rows.length;
+  const details = document.createElement('details');
+  details.open = true;
+  const summary = document.createElement('summary');
+  summary.textContent = `${name} · строк данных: ${count - 1}` + (count > 201 ? ' · показаны первые 200' : '');
+  details.append(summary);
+  addTablePlot(details, rows);
+  const scroll = document.createElement('div');
+  scroll.className = 'table-scroll';
+  const table = document.createElement('table');
+  const headings = table.createTHead().insertRow();
+  for (const name of rows[0]) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = name;
+    headings.append(th);
+  }
+  const body = table.createTBody();
+  for (const values of rows.slice(1, 201)) {
+    const row = body.insertRow();
+    for (const value of values) row.insertCell().textContent = value;
+  }
+  scroll.append(table);
+  details.append(scroll);
+  const panel = document.getElementById('tables');
+  panel.append(details);
+  panel.hidden = false;
+  return true;
+}
+
+function extract(s) {
+  const out = [];
+  for (const r of s.rows) {
+    const x = numeric(r[s.xi]), y = numeric(r[s.yi]) * (/_mv$/i.test(s.header[s.yi]) ? 0.001 : 1);
+    if (isFinite(x) && isFinite(y)) out.push([x, y]);
+  }
+  return out;
+}
+
+function autoScaleChannel(s) {
+  if (!s.pts.length) return;
+  let y0 = Infinity, y1 = -Infinity;
+  for (const [, y] of s.pts) { if (y < y0) y0 = y; if (y > y1) y1 = y; }
+  const span = (y1 - y0) || Math.abs(y1) || 1;
+  // Подбираем В/дел так, чтобы размах поместился примерно в 5.5–6 делений из 8
+  const target = span / 5.5;
+  s.vDiv = VDIV_STEPS.find(step => step >= target) || VDIV_STEPS[VDIV_STEPS.length - 1];
+  const mid = (y0 + y1) / 2;
+  // Если сигнал симметричен около нуля, ставим offset = 0
+  s.offset = Math.abs(mid) < s.vDiv * 0.15 ? 0 : Math.round((-mid / s.vDiv) * 10) / 10;
+}
+
+// ---------- пересчёт общего вида ----------
+function rebuild(resetView, autoAll = false) {
+  series.forEach(s => {
+    s.pts = extract(s);
+    if (autoAll) autoScaleChannel(s);
+  });
+  if (activeIdx >= series.length) activeIdx = Math.max(0, series.length - 1);
+  const live = series.filter(s => s.pts.length);
+  if (!live.length) {
+    fullX = null; viewX = null;
+    statusEl.textContent = series.length ? 'Нет числовых данных в выбранных колонках' : 'Откройте один или несколько CSV файлов';
+    renderChannels(); renderLegend(); updateReadout(); draw();
+    return;
+  }
+  let x0 = Infinity, x1 = -Infinity;
+  for (const s of live) for (const [x] of s.pts) {
+    if (x < x0) x0 = x; if (x > x1) x1 = x;
+  }
+  if (x0 === x1) x1 = x0 + 1;
+  fullX = { x0, x1 };
+  if (resetView || !viewX) {
+    viewX = { ...fullX };
+    const sx = fullX.x1 - fullX.x0;
+    cur = { x1: fullX.x0 + sx * 0.35, x2: fullX.x0 + sx * 0.65, d1: -1.5, d2: 1.5 };
+  }
+  renderChannels(); renderLegend(); draw(); updateReadout();
+}
+
+// ---------- список каналов ----------
+function renderChannels() {
+  const box = document.getElementById('channels');
+  box.innerHTML = '';
+  if (!series.length) { box.innerHTML = '<span class="sub">Сигналов пока нет</span>'; return; }
+  series.forEach((s, k) => {
+    const opts = (sel, indices) => indices.map(i =>
+      `<option value="${i}"${i === sel ? ' selected' : ''}>${esc(s.header[i])}</option>`).join('');
+    const vOpts = VDIV_STEPS.map(v =>
+      `<option value="${v}"${v === s.vDiv ? ' selected' : ''}>${fmtVDiv(v)}/дел</option>`).join('');
+    const row = document.createElement('div');
+    row.className = 'chan' + (k === activeIdx ? ' active' : '');
+    row.innerHTML =
+      `<label class="act" title="Выбрать активный канал для оси Y и курсоров">` +
+        `<input type="radio" name="actCh" value="${k}"${k === activeIdx ? ' checked' : ''}>` +
+        `<i class="sw" style="background:${s.color};color:${s.color}"></i>` +
+        `<b title="${esc(s.name)}">${esc(s.name)}</b>` +
+      `</label>` +
+      `<span class="grp">X <select data-k="${k}" data-ax="xi">${opts(s.xi, s.header.map((_, i) => i).filter(i => /^(?:time|index|sample|отсч)/i.test(s.header[i])))}</select></span>` +
+      `<span class="grp">Y <select data-k="${k}" data-ax="yi">${opts(s.yi, s.yColumns)}</select></span>` +
+      `<span class="grp">Шкала <select data-k="${k}" data-prop="vDiv">${vOpts}</select></span>` +
+      `<span class="grp">Сдвиг <input type="number" step="0.5" value="${s.offset}" data-k="${k}" data-prop="offset" title="Смещение в делениях"></span>` +
+      `<button data-k="${k}" data-act="auto" title="Автоподбор В/дел и смещения">Авто</button>` +
+      `<button class="del" data-k="${k}" title="Убрать сигнал">✕</button>`;
+    box.appendChild(row);
+  });
+}
+
+document.getElementById('channels').addEventListener('change', e => {
+  if (e.target.name === 'actCh') {
+    activeIdx = +e.target.value;
+    renderChannels(); draw(); updateReadout();
+    return;
+  }
+  const k = +e.target.dataset.k;
+  if (!series[k]) return;
+  if (e.target.dataset.ax) {
+    series[k][e.target.dataset.ax] = +e.target.value;
+    series[k].pts = extract(series[k]);
+    autoScaleChannel(series[k]);
+    rebuild(true, false);
+  } else if (e.target.dataset.prop) {
+    series[k][e.target.dataset.prop] = parseFloat(e.target.value) || 0;
+    renderLegend(); draw(); updateReadout();
+  }
+});
+document.getElementById('channels').addEventListener('input', e => {
+  if (e.target.dataset.prop === 'offset') {
+    const k = +e.target.dataset.k;
+    if (series[k]) {
+      series[k].offset = parseFloat(e.target.value) || 0;
+      draw(); updateReadout();
+    }
+  }
+});
+document.getElementById('channels').addEventListener('click', e => {
+  const del = e.target.closest('button.del');
+  if (del) { series.splice(+del.dataset.k, 1); rebuild(false, false); return; }
+  const auto = e.target.closest('button[data-act="auto"]');
+  if (auto) {
+    const s = series[+auto.dataset.k];
+    if (s) { autoScaleChannel(s); renderChannels(); renderLegend(); draw(); updateReadout(); }
+  }
+});
+
+function renderLegend() {
+  document.getElementById('legend').innerHTML = series.map((s, k) =>
+    `<span style="${k === activeIdx ? 'color:#fff;font-weight:600' : ''}">` +
+    `<i class="led" style="background:${s.color};box-shadow:0 0 8px ${s.color}"></i>` +
+    `${esc(s.name)} (${fmtVDiv(s.vDiv)}/дел)</span>`).join('');
+  const live = series.filter(s => s.pts.length).length;
+  document.getElementById('footInfo').textContent =
+    live ? `ADS-2061M · каналов: ${live}` : 'ADS-2061M · без данных';
+}
+
+// ---------- преобразования координат ----------
+const pw = () => cv.width - M.l - M.r;
+const ph = () => cv.height - M.t - M.b;
+const px = x => M.l + (x - viewX.x0) / (viewX.x1 - viewX.x0) * pw();
+const toX = X => viewX.x0 + (X - M.l) / pw() * (viewX.x1 - viewX.x0);
+// Деления экрана: от -4 (низ) до +4 (верх)
+const pyDiv = d => M.t + (DIVS_Y / 2 - d) / DIVS_Y * ph();
+const toDiv = Y => DIVS_Y / 2 - (Y - M.t) / ph() * DIVS_Y;
+const pyChan = (s, v) => pyDiv(v / s.vDiv + s.offset);
+const divToVolt = (s, d) => (d - s.offset) * s.vDiv;
+
+function mpos(e) {
+  const r = cv.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * cv.width / r.width, y: (e.clientY - r.top) * cv.height / r.height };
+}
+function nearestIndex(pts, t) {
+  let lo = 0, hi = pts.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; pts[mid][0] < t ? lo = mid + 1 : hi = mid; }
+  if (lo > 0 && Math.abs(pts[lo - 1][0] - t) < Math.abs(pts[lo][0] - t)) lo--;
+  return lo;
+}
+function signalAt(s, x) { return s.pts.length ? s.pts[nearestIndex(s.pts, x)][1] : NaN; }
+
+// ---------- отрисовка ----------
+function modeOn(id) { return document.getElementById(id).checked; }
+
+function draw() {
+  const W = cv.width, H = cv.height, PW = pw(), PH = ph();
+  ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = C.plot; ctx.fillRect(M.l, M.t, PW, PH);
+  if (!fullX) return;
+
+  const act = series[activeIdx];
+  const sx = niceStep(viewX.x1 - viewX.x0, 10);
+
+  // Горизонтальная сетка (8 делений: -4..+4) и подписи оси Y для активного канала
+  ctx.font = '12px Consolas, monospace';
+  ctx.lineWidth = 1;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (let d = -DIVS_Y / 2; d <= DIVS_Y / 2; d++) {
+    const y = pyDiv(d);
+    ctx.strokeStyle = d === 0 ? C.zero : C.grid;
+    ctx.lineWidth = d === 0 ? 1.2 : 1;
+    ctx.beginPath(); ctx.moveTo(M.l, y); ctx.lineTo(M.l + PW, y); ctx.stroke();
+    if (act) {
+      ctx.fillStyle = act.color;
+      ctx.fillText(fmtVolt(divToVolt(act, d)), M.l - 12, y);
+    }
+  }
+
+  // Вертикальная сетка по X
+  ctx.strokeStyle = C.grid; ctx.lineWidth = 1; ctx.fillStyle = C.text;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let t = Math.ceil(viewX.x0 / sx) * sx; t <= viewX.x1; t += sx) {
+    const x = px(t);
+    ctx.beginPath(); ctx.moveTo(x, M.t); ctx.lineTo(x, M.t + PH); ctx.stroke();
+    ctx.fillText(fmt(t), x, M.t + PH + 8);
+  }
+
+  // Маркеры нуля (GND) каждого канала на левой границе
+  series.forEach((s, k) => {
+    const y0 = pyDiv(s.offset);
+    if (y0 >= M.t - 6 && y0 <= M.t + PH + 6) {
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.moveTo(M.l, y0); ctx.lineTo(M.l - 8, y0 - 5); ctx.lineTo(M.l - 8, y0 + 5);
+      ctx.closePath(); ctx.fill();
+    }
+  });
+
+  // Сигналы
+  ctx.save();
+  ctx.beginPath(); ctx.rect(M.l, M.t, PW, PH); ctx.clip();
+  ctx.lineWidth = 1.6; ctx.lineJoin = 'round';
+  for (const s of series) {
+    if (!s.pts.length) continue;
+    ctx.strokeStyle = s.color; ctx.shadowColor = s.color; ctx.shadowBlur = 4;
+    ctx.beginPath();
+    let first = true;
+    for (const [x, y] of s.pts) {
+      const X = px(x), Y = pyChan(s, y);
+      first ? ctx.moveTo(X, Y) : ctx.lineTo(X, Y);
+      first = false;
+    }
+    ctx.stroke();
+  }
+  ctx.shadowBlur = 0;
+
+  if (modeOn('mV')) {
+    ctx.setLineDash([6, 4]); ctx.strokeStyle = C.vc; ctx.lineWidth = 1.2;
+    for (const xc of [cur.x1, cur.x2]) {
+      const X = px(xc);
+      ctx.beginPath(); ctx.moveTo(X, M.t); ctx.lineTo(X, M.t + PH); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  if (modeOn('mH')) {
+    ctx.setLineDash([6, 4]); ctx.strokeStyle = C.hc; ctx.lineWidth = 1.2;
+    for (const dc of [cur.d1, cur.d2]) {
+      const Y = pyDiv(dc);
+      ctx.beginPath(); ctx.moveTo(M.l, Y); ctx.lineTo(M.l + PW, Y); ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  if (hoverX !== null) {
+    for (const s of series) {
+      if (!s.pts.length) continue;
+      const [x, y] = s.pts[nearestIndex(s.pts, hoverX)];
+      ctx.fillStyle = s.color;
+      ctx.beginPath(); ctx.arc(px(x), pyChan(s, y), 3.5, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  ctx.restore();
+
+  // Подписи курсоров
+  ctx.font = 'bold 12px Consolas, monospace';
+  if (modeOn('mV')) {
+    ctx.fillStyle = C.vc; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+    [['X1', cur.x1], ['X2', cur.x2]].forEach(([n, v]) => {
+      const X = px(v);
+      if (X >= M.l && X <= M.l + PW) ctx.fillText(n, X, M.t - 6);
+    });
+  }
+  if (modeOn('mH')) {
+    ctx.fillStyle = C.hc; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+    [['Y1', cur.d1], ['Y2', cur.d2]].forEach(([n, d]) => {
+      const Y = pyDiv(d);
+      if (Y >= M.t && Y <= M.t + PH) ctx.fillText(n, M.l + PW - 6, Y - 3);
+    });
+  }
+
+  // Рамка и подписи осей
+  ctx.strokeStyle = C.frame; ctx.lineWidth = 1;
+  ctx.strokeRect(M.l, M.t, PW, PH);
+  const ref = act || series.find(s => s.pts.length) || {};
+  const xn = (ref.header && ref.header[ref.xi]) || 'X';
+  ctx.fillStyle = C.text; ctx.font = '13px "Segoe UI", Arial, sans-serif';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+  ctx.fillText(xn, M.l + PW / 2, H - 14);
+}
+
+// ---------- измерения ----------
+function freqFactor() {
+  const ref = series[activeIdx] || series.find(s => s.pts.length);
+  if (!ref) return null;
+  const xn = ref.header[ref.xi] || '';
+  if (/_us|мкс/i.test(xn)) return 1e6;
+  if (/_ms|мс/i.test(xn)) return 1e3;
+  if (/_ns|нс/i.test(xn)) return 1e9;
+  if (/_s\b|time_s/i.test(xn)) return 1;
+  return null;
+}
+function fmtFreq(f) {
+  const a = Math.abs(f);
+  if (a >= 1e6) return (f / 1e6).toPrecision(4) + ' МГц';
+  if (a >= 1e3) return (f / 1e3).toPrecision(4) + ' кГц';
+  return f.toPrecision(4) + ' Гц';
+}
+function updateReadout() {
+  const box = document.getElementById('readouts');
+  const live = series.filter(s => s.pts.length);
+  if (!live.length) { box.innerHTML = ''; return; }
+  const act = series[activeIdx] || live[0];
+  const dX = cur.x2 - cur.x1;
+  const y1 = divToVolt(act, cur.d1), y2 = divToVolt(act, cur.d2), dY = y2 - y1;
+  const k = freqFactor();
+  const card = (cls, label, val) =>
+    `<div class="card ${cls}"><b>${label}</b><span>${val}</span></div>`;
+  let html = '';
+  html += card('v', 'X1', fmt(cur.x1)) + card('v', 'X2', fmt(cur.x2)) +
+          card('v', 'ΔX', fmt(dX)) + card('v', '1/ΔX', (k && dX) ? fmtFreq(k / Math.abs(dX)) : '—');
+  html += card('h', `Y1 (${esc(act.name)})`, fmtVolt(y1)) +
+          card('h', `Y2 (${esc(act.name)})`, fmtVolt(y2)) +
+          card('h', `ΔY (${esc(act.name)})`, fmtVolt(dY));
+  for (const s of live) {
+    html += `<div class="card" style="border-left:4px solid ${s.color}"><b style="color:${s.color}">${esc(s.name)}: U(X1)</b><span>${fmtVolt(signalAt(s, cur.x1))}</span></div>`;
+    html += `<div class="card" style="border-left:4px solid ${s.color}"><b style="color:${s.color}">${esc(s.name)}: U(X2)</b><span>${fmtVolt(signalAt(s, cur.x2))}</span></div>`;
+  }
+  box.innerHTML = html;
+}
+
+function hitCursor(m) {
+  const tol = 7;
+  if (modeOn('mV')) {
+    if (Math.abs(m.x - px(cur.x1)) < tol) return 'x1';
+    if (Math.abs(m.x - px(cur.x2)) < tol) return 'x2';
+  }
+  if (modeOn('mH')) {
+    if (Math.abs(m.y - pyDiv(cur.d1)) < tol) return 'd1';
+    if (Math.abs(m.y - pyDiv(cur.d2)) < tol) return 'd2';
+  }
+  return null;
+}
+function inPlot(m) { return m.x >= M.l && m.x <= M.l + pw() && m.y >= M.t && m.y <= M.t + ph(); }
+
+// ---------- мышь ----------
+cv.addEventListener('mousedown', e => {
+  if (!fullX) return;
+  const m = mpos(e), h = hitCursor(m);
+  const act = series[activeIdx];
+  drag = h ? { type:'cur', id:h }
+           : { type:'pan', mx:m.x, my:m.y, v0:{ ...viewX }, off0: act ? act.offset : 0 };
+});
+window.addEventListener('mouseup', () => {
+  if (drag && drag.type === 'pan') renderChannels();
+  drag = null;
+});
+cv.addEventListener('mouseleave', () => { hoverX = null; if (fullX) draw(); });
+cv.addEventListener('mousemove', e => {
+  if (!fullX) return;
+  const m = mpos(e);
+  if (drag && drag.type === 'cur') {
+    if (drag.id[0] === 'x') cur[drag.id] = toX(m.x);
+    else cur[drag.id] = Math.max(-DIVS_Y / 2, Math.min(DIVS_Y / 2, toDiv(m.y)));
+    updateReadout();
+  } else if (drag && drag.type === 'pan') {
+    const dx = (m.x - drag.mx) / pw() * (drag.v0.x1 - drag.v0.x0);
+    viewX.x0 = drag.v0.x0 - dx; viewX.x1 = drag.v0.x1 - dx;
+    const act = series[activeIdx];
+    if (act) {
+      const dd = -(m.y - drag.my) / ph() * DIVS_Y;
+      act.offset = Math.round((drag.off0 + dd) * 20) / 20;
+      updateReadout();
+    }
+  }
+  const h = hitCursor(m);
+  cv.style.cursor = drag ? 'grabbing' : (h ? (h[0] === 'x' ? 'ew-resize' : 'ns-resize') : 'crosshair');
+  if (inPlot(m) && !drag) {
+    hoverX = toX(m.x);
+    const parts = series.filter(s => s.pts.length).map(s => {
+      const [px_, py_] = s.pts[nearestIndex(s.pts, hoverX)];
+      return `${s.name}: X=${fmt(px_)}  Y=${fmtVolt(py_)}`;
+    });
+    statusEl.textContent = parts.join('\n');
+  } else hoverX = null;
+  draw();
+});
+cv.addEventListener('dblclick', () => { if (fullX) rebuild(true, true); });
+cv.addEventListener('wheel', e => {
+  if (!fullX) return;
+  const m = mpos(e);
+  if (!inPlot(m)) return;
+  e.preventDefault();
+  if (e.shiftKey) {
+    const act = series[activeIdx];
+    if (!act) return;
+    let idx = VDIV_STEPS.indexOf(act.vDiv);
+    if (idx < 0) idx = 0;
+    idx = Math.max(0, Math.min(VDIV_STEPS.length - 1, idx + (e.deltaY < 0 ? -1 : 1)));
+    act.vDiv = VDIV_STEPS[idx];
+    renderChannels(); renderLegend(); updateReadout();
+  } else {
+    const k = e.deltaY < 0 ? 0.8 : 1.25;
+    const a = toX(m.x);
+    viewX.x0 = a - (a - viewX.x0) * k; viewX.x1 = a + (viewX.x1 - a) * k;
+  }
+  draw();
+}, { passive: false });
+
+// ---------- элементы управления ----------
+document.getElementById('file').addEventListener('change', async e => {
+  const files = [...e.target.files];
+  let signals = 0, tables = 0;
+  const failed = [];
+  for (const f of files) {
+    try {
+      const text = (await f.text()).replace(/^\uFEFF/, '');
+      const rows = readTable(text);
+      if (!rows.length) { failed.push(f.name); continue; }
+      const channels = scopeChannels(rows, f.name);
+      let added = 0;
+      for (const s of channels) {
+        s.pts = extract(s);
+        if (!s.pts.length) continue;
+        autoScaleChannel(s); series.push(s); added++;
+      }
+      if (added) {
+        signals += added;
+      } else if (showTable(rows, f.name)) {
+        tables++;
+      } else {
+        failed.push(f.name);
+      }
+    } catch {
+      failed.push(f.name);
+    }
+  }
+  e.target.value = '';
+  if (signals) {
+    activeIdx = series.length - 1;
+    rebuild(true, false);
+  }
+  if (tables) statusEl.textContent = `Добавлено таблиц: ${tables}.`;
+  if (failed.length) statusEl.textContent = `Не удалось прочитать: ${failed.join(', ')}.`;
+});
+document.getElementById('mV').addEventListener('change', draw);
+document.getElementById('mH').addEventListener('change', draw);
+document.getElementById('reset').addEventListener('click', () => { if (fullX) rebuild(true, true); });
+document.getElementById('clear').addEventListener('click', () => {
+  series = []; colorIdx = 0; activeIdx = 0;
+  const panel = document.getElementById('tables');
+  panel.replaceChildren();
+  panel.hidden = true;
+  rebuild(true, false);
+});
+
+renderChannels(); renderLegend(); updateReadout(); draw();
+</script>
+</body>
+</html>

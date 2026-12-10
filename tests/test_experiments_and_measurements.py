@@ -99,8 +99,16 @@ def test_p2p_report_contains_reproducible_inputs_tables_and_figures(calibrated_c
         assert archive.testzip() is None
         assert json.loads(archive.read("parameters.json")) == params
         assert yaml.safe_load(archive.read("model_config.yaml")) == calibrated_cfg
-        summary = pd.read_csv(BytesIO(archive.read("tables/summary.csv")))
+        summary = pd.read_csv(BytesIO(archive.read("tables/summary.csv")), sep=";", decimal=",")
+        trace = pd.read_csv(BytesIO(archive.read("tables/model_sensor_scope.csv")), sep=";")
+        assert list(trace) == ["sample", "time_ms", "code", "voltage_v", "time_rel_us"]
+        assert trace.code.isna().all()
+        assert trace.time_ms.is_monotonic_increasing
+        assert np.allclose(trace.time_rel_us, 1000 * trace.time_ms)
         expected = evaluate_p2p_bridge(calibrated_cfg, **params)
+        # мс * В / Ом = мКл. На границах фаз время совпадает у двух соседних точек.
+        charge_mc = sum(np.diff(trace.time_ms) * trace.voltage_v.to_numpy()[:-1]) / 0.234
+        assert charge_mc * expected.reference_voltage_v == pytest.approx(expected.sensor_cycle_energy_mj)
         assert summary.iloc[0]["sensor_avg_ma"] == pytest.approx(expected.sensor_avg_current_ma)
         assert summary.iloc[0]["bridge_avg_ma"] == pytest.approx(expected.bridge_avg_current_ma)
         assert "tables/p2p_rate.csv" not in archive.namelist()

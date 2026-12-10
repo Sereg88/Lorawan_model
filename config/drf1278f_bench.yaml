@@ -1,0 +1,48 @@
+# Г2, прогоны 11–14. Сводка в «Параметры_модели_Г2_run11-14.txt».
+# Токи HOLD и заряды активного окна относятся к входу VIN всего макета.
+# По пять захватов активного окна на прогон и по три входа HOLD на режим сна.
+periods_s: [180, 600, 3600, 86400]
+settings:
+  radio_module: DRF1278F
+  band_plan: EU433
+  mcu_config: K1_ESP32
+  cpu_freq_mhz: 80
+  device_class: A
+  adr_enabled: false
+  payload_bytes: 12
+  wait_mode: light_sleep
+  sensor_freq_hz: 0
+  battery_type: ideal
+tx_power_dbm: 7
+radio_voltage_v: 3.3
+system:
+  frequency_hz: 433175000
+  bandwidth_khz: 125
+  coding_rate: 1
+  preamble_symbols: 8
+  lorawan_header_bytes: 13
+  explicit_header: true
+  crc_enabled: true
+  rx1_delay_ms: 1000
+  rx2_delay_ms: 2000
+  rx1_dr_offset: 0
+  rx2_sf: 12
+  rx2_frequency_hz: 434665000
+  rx_window_symbols: 8
+class_b:
+  beacon_period_s: 128
+  beacon_window_s: 122.88
+  beacon_sf: 9
+  beacon_frequency_hz: 434665000
+  beacon_rx_duration_ms: 160
+  ping_slot_sf: 9
+  ping_slot_frequency_hz: 434665000
+  ping_slot_duration_ms: 30
+sleep_current_vin_ma:
+  light_sleep: 4.4567
+  deep_sleep: 3.3467
+series:
+  - {run: 11, sf: 7,  sleep_mode: light_sleep, window_s: 2.5380, charge_vin_mc: 31.6889}
+  - {run: 12, sf: 7,  sleep_mode: deep_sleep,  window_s: 2.5544, charge_vin_mc: 34.5088}
+  - {run: 13, sf: 12, sleep_mode: deep_sleep,  window_s: 3.9720, charge_vin_mc: 147.3339}
+  - {run: 14, sf: 12, sleep_mode: light_sleep, window_s: 3.9500, charge_vin_mc: 144.4333}

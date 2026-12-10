@@ -96,6 +96,7 @@ class EnergyBudgetResult:
     battery: BatteryLifetimeResult
     adr_info: AdrConvergenceResult
     class_b_info: ClassBMetrics | None
+    radio_charge_scale: float = 1.0  # Приведение тока радио к опорной шине с учётом КПД.
 
 
 def calc_sleep_breakeven_time_s(
@@ -545,6 +546,7 @@ def evaluate_node_energy_budget(
     bat_res = evaluate_battery_from_config(config, bat_key, i_avg_total_ma)
 
     return EnergyBudgetResult(
+        radio_charge_scale=radio_charge_scale,
         sf=actual_sf,
         tx_power_dbm=actual_p_tx,
         payload_bytes=pl_val,

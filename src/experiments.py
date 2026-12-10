@@ -17,6 +17,7 @@ import pandas as pd
 from scipy import stats
 
 from src.node import evaluate_node_energy_budget
+from src.csv_format import csv_table_bytes
 from src.p2p import ENVELOPE_BYTES, P2PBridgeResult, evaluate_p2p_bridge
 from src.states import NodeState, PowerCircuit
 
@@ -592,5 +593,5 @@ def run_factorial_sweep(
     if output_csv_path is not None:
         out_path = Path(output_csv_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        df.to_csv(out_path, index=False, encoding="utf-8")
+        out_path.write_bytes(csv_table_bytes(df))
     return df
